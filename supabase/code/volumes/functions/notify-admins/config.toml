@@ -1,0 +1,2 @@
+[functions.notify-admins]
+verify_jwt = false
