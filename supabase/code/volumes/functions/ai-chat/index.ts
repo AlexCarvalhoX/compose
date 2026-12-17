@@ -377,7 +377,7 @@ Deno.serve(async (req) => {
             let buffer = ''
             let answered = false
             let assistantText = ''
-            const pending = new Map<number, { id: string; name: string; args: string }>()
+            const pending = new Map<number, { id: string; name: string; args: string; extra_content?: unknown }>()
             // Custo é cobrado por CHAMADA. Acumular o total do turno e cobrar de
             // novo a cada volta debitava 1x, 2x, 3x… pelo mesmo consumo.
             let callTokensIn = 0
@@ -424,6 +424,7 @@ Deno.serve(async (req) => {
                       cur.name = tc.function.name
                     }
                     if (tc.function?.arguments) cur.args += tc.function.arguments
+                    if (tc.extra_content !== undefined) cur.extra_content = tc.extra_content
                     pending.set(i, cur)
                   }
                 } catch { /* linha parcial: ignora */ }
@@ -437,7 +438,12 @@ Deno.serve(async (req) => {
               aiMessages.push({
                 role: 'assistant',
                 content: assistantText || null,
-                tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })),
+                tool_calls: calls.map((c) => ({
+                  id: c.id,
+                  type: 'function',
+                  function: { name: c.name, arguments: c.args || '{}' },
+                  ...(c.extra_content !== undefined ? { extra_content: c.extra_content } : {}),
+                })),
               })
               for (const c of calls) {
                 const args = (() => { try { return JSON.parse(c.args || '{}') } catch { return {} } })()
