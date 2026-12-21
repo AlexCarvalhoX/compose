@@ -1287,7 +1287,7 @@ export function renderBatchAutoRegistered(args: {
   if (specificEstimatedSubIndices.length === 1) {
     const n = specificEstimatedSubIndices[0]
     footerWarnings.push(
-      `💡 _Estimei a subcategoria de ${ref(n)}. Se não for essa, me diz qual é que eu ajusto._`,
+      `💡 _Estimei a subcategoria ${single ? 'desse lançamento' : `do item ${n}`}. Se não for essa, me diz qual é que eu ajusto._`,
     )
   } else if (specificEstimatedSubIndices.length >= 2) {
     const list = specificEstimatedSubIndices.join(', ')
