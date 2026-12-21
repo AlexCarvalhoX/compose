@@ -141,8 +141,8 @@ Deno.serve(async (req: Request) => {
   const servicePath = `/home/deno/functions/${service_name}`
   console.error(`serving the request with ${servicePath}`)
 
-  const memoryLimitMb = 150
-  const workerTimeoutMs = 1 * 60 * 1000
+  const memoryLimitMb = 512
+  const workerTimeoutMs = 150 * 1000
   const noModuleCache = false
   const importMapPath = null
   const envVarsObj = Deno.env.toObject()
@@ -159,6 +159,7 @@ Deno.serve(async (req: Request) => {
     })
     return await worker.fetch(req)
   } catch (e) {
+    console.error('[main] worker failed:', service_name, e)
     const error = { msg: e.toString() }
     return new Response(JSON.stringify(error), {
       status: 500,
