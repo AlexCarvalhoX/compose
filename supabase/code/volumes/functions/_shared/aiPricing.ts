@@ -13,7 +13,7 @@
  */
 
 /** Versão da tabela — bump SEMPRE que um preço mudar. Vai pro banco. */
-export const PRICE_VERSION = '2026-12-21'
+export const PRICE_VERSION = '2026-12-21-direct-gemini'
 
 export type ModelPrice = {
   /** USD por 1M tokens de entrada "fresca". */
@@ -28,7 +28,7 @@ export const MODEL_PRICING: Record<string, ModelPrice> = {
   'google/gemini-2.5-pro': { in: 1.25, out: 10.0, cached: 0.3125 },
   'google/gemini-2.5-flash': { in: 0.3, out: 2.5, cached: 0.075 },
   'google/gemini-2.5-flash-lite': { in: 0.1, out: 0.4, cached: 0.025 },
-  'google/gemini-3-flash-preview': { in: 0.4, out: 3.0, cached: 0.1 },
+  'google/gemini-3-flash-preview': { in: 0.5, out: 3.0, cached: 0.05 },
   'google/gemini-3.1-flash-lite': { in: 0.25, out: 1.5, cached: 0.025 },
   'google/gemini-3.1-pro-preview': { in: 3.5, out: 14.0, cached: 0.875 },
   // Tarifas oficiais Google Gemini Developer API (ai.google.dev) — dez/2026.

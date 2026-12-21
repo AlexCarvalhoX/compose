@@ -179,6 +179,10 @@ export async function handleBench(req: Request, corsHeaders: Record<string, stri
     return json({ ok: !archiveError, archived: archived ?? [], replay_ready: false })
   }
 
+  // Onda 2, Passo B: a bancada é o ÚNICO chamador que pode pedir as
+  // descrições enxutas. Rodada de experimento não muda o ciclo de vida do caso
+  // (um corte ruim não pode marcar o acervo como regressão).
+  const toolsVariant: 'current' | 'lean' = body.tools_variant === 'lean' ? 'lean' : 'current'
   const label: string = body.label ?? `bancada ${new Date().toISOString().slice(0, 16)}`
   const limit: number = Math.min(Number(body.limit ?? 3), 10)
   const caseIds: string[] | null = Array.isArray(body.case_ids) && body.case_ids.length
@@ -202,7 +206,7 @@ export async function handleBench(req: Request, corsHeaders: Record<string, stri
   if (!runId) {
     const { data: run, error: runErr } = await admin
       .from('wa_case_runs')
-      .insert({ label, total: cases.length, mode: 'bench', notes: body.notes ?? null })
+      .insert({ label, total: cases.length, mode: 'bench', notes: toolsVariant === 'lean' ? `[tools_variant=lean] ${body.notes ?? ''}`.trim() : body.notes ?? null })
       .select('id')
       .single()
     if (runErr) return json({ error: runErr.message }, 500)
@@ -262,6 +266,7 @@ export async function handleBench(req: Request, corsHeaders: Record<string, stri
       const capturedAtMs = Date.parse(String(item.created_at ?? ''))
       if (Number.isFinite(capturedAtMs)) envelope.bench_now_ms = capturedAtMs
       const res: any = await resolveTurn({
+        toolsVariant,
         envelope,
         rawMessage: item.message ?? '',
         messageType: (item.source === 'audio' || item.source === 'image' ? item.source : 'text'),
@@ -332,7 +337,7 @@ export async function handleBench(req: Request, corsHeaders: Record<string, stri
   // CICLO DE VIDA DO CASO: quem tem expectativa curada e passou vira `esperado`;
   // quem tem expectativa e divergiu vira `regressao` — a lista em /admin/casos
   // mostra sozinha o que quebrou, sem serviço novo e sem cron.
-  for (const r of results) {
+  for (const r of toolsVariant === 'lean' ? [] : results) {
     const source = batch.find((c: any) => c.id === r.case_id)
     const rawExp = source?.wa_case_expectations
     const exp = (Array.isArray(rawExp) ? rawExp[0] : rawExp) ?? null

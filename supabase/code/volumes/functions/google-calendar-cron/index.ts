@@ -591,8 +591,9 @@ Deno.serve(async (req) => {
 
             const { count: orgCount } = await supabase
               .from("organization_memberships")
-              .select("id", { count: "exact", head: true })
-              .eq("user_id", tokenRow.user_id);
+              .select("organization_id", { count: "exact", head: true })
+              .eq("user_id", tokenRow.user_id)
+              .eq("active", true);
             const workspacePrefix = (orgCount ?? 1) > 1 && orgName ? `[${orgName}] ` : "";
 
             // === CLEANUP: remove orphan + paid/cancelled + compras de cartão erroneamente sincronizadas ===

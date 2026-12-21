@@ -40,6 +40,8 @@ export type PoolCheckBlock = {
   remaining: number   // sempre ≤ 0 aqui
   overdraft: number   // = -remaining
   addonUnits: number
+  /** Data de compra (ISO) do pacote extra que zerou neste mês, quando houver. */
+  addonExhaustedOn?: string | null
 }
 
 export type PoolCheckResult = PoolCheckOk | PoolCheckBlock
@@ -60,12 +62,24 @@ export function poolEnforcementEnabled(): boolean {
  * Fonte única de isenção de pool (usada pelo portão E pelos avisos).
  * Só isenta espaços explicitamente marcados como ilimitados (`units_unlimited`
  * ou `units_pool < 0`). Trial grátis e cupons nunca entram aqui.
+ *
+ * A cortesia pode ter prazo (`units_unlimited_until`): sem data vale sem prazo;
+ * passada a data, o espaço volta ao limite do plano. A conferência é feita na
+ * leitura — não existe cron para "desligar" a chave.
  */
 export function isPoolUnlimited(args: {
   orgUnitsUnlimited?: boolean | null
+  orgUnitsUnlimitedUntil?: string | null
   unitsPool?: number | null
+  now?: Date
 }): boolean {
-  if (args.orgUnitsUnlimited === true) return true
+  if (args.orgUnitsUnlimited === true) {
+    if (!args.orgUnitsUnlimitedUntil) return true
+    const until = new Date(args.orgUnitsUnlimitedUntil).getTime()
+    // Data ilegível não pode virar bloqueio de quem recebeu a cortesia.
+    if (!Number.isFinite(until)) return true
+    if (until > (args.now ?? new Date()).getTime()) return true
+  }
   if (args.unitsPool != null && Number(args.unitsPool) < 0) return true
   return false
 }
@@ -96,26 +110,85 @@ export function computePoolBalance(args: {
   return { remaining, effective, pct, exhausted }
 }
 
-/** Soma dos add-ons ainda válidos (mesma leitura que `debit_units` faz). */
-async function liveAddonUnits(supabase: any, orgId: string): Promise<number> {
+/** Pacote extra que está sendo gasto agora (o que vence primeiro, como em `debit_units`). */
+export type AddonInUse = {
+  id: string
+  purchased: number
+  remaining: number
+  purchasedAt: string | null
+}
+
+export type AddonState = {
+  /** Soma dos pacotes ainda válidos (mesma leitura que `debit_units` faz). */
+  liveUnits: number
+  inUse: AddonInUse | null
+  /** Data de compra (ISO) do último pacote que zerou no período. */
+  lastExhaustedOn: string | null
+}
+
+/**
+ * Faixa de aviso DO PRÓPRIO PACOTE. Nunca usar `used / effective` aqui: essa
+ * conta soma plano e pacote, e num plano de 3.500 com pacote de 1.000 já bate
+ * 80% depois de gastar só 100 unidades do pacote.
+ */
+export function addonUsageBand(args: { purchased: number; remaining: number }): 80 | null {
+  const purchased = Number(args.purchased ?? 0)
+  const remaining = Math.max(0, Number(args.remaining ?? 0))
+  if (!(purchased > 0) || !(remaining > 0)) return null
+  return (purchased - remaining) / purchased >= 0.8 ? 80 : null
+}
+
+/**
+ * Retrato dos pacotes extras do espaço. `debit_units` zera `credits_remaining`
+ * e MANTÉM `status = 'active'`: pacote zerado é "ativo com saldo 0".
+ */
+export async function readAddonState(
+  supabase: any,
+  orgId: string,
+  period: string = currentMonthBRT(),
+): Promise<AddonState> {
+  const empty: AddonState = { liveUnits: 0, inUse: null, lastExhaustedOn: null }
   try {
     const { data, error } = await supabase
       .from('credit_addons')
-      .select('credits_remaining, expires_at, status')
+      .select('id, credits_purchased, credits_remaining, expires_at, status, created_at, updated_at')
       .eq('organization_id', orgId)
       .eq('status', 'active')
-    if (error || !Array.isArray(data)) return 0
+    if (error || !Array.isArray(data)) return empty
     const now = Date.now()
-    return data.reduce((sum: number, row: any) => {
+    let liveUnits = 0
+    let inUse: AddonInUse | null = null
+    let inUseExpires = Number.POSITIVE_INFINITY
+    let lastExhaustedOn: string | null = null
+    let lastExhaustedAt = 0
+    for (const row of data) {
       const remaining = Number(row?.credits_remaining ?? 0)
-      if (!(remaining > 0)) return sum
-
       const expires = row?.expires_at ? new Date(row.expires_at).getTime() : Number.POSITIVE_INFINITY
-      if (Number.isFinite(expires) && expires <= now) return sum
-      return sum + remaining
-    }, 0)
+      if (Number.isFinite(expires) && expires <= now) continue
+      if (remaining > 0) {
+        liveUnits += remaining
+        if (row?.id && (inUse === null || expires < inUseExpires)) {
+          inUse = {
+            id: String(row.id),
+            purchased: Number(row?.credits_purchased ?? 0),
+            remaining,
+            purchasedAt: row?.created_at ?? null,
+          }
+          inUseExpires = expires
+        }
+        continue
+      }
+      const zeroedAt = row?.updated_at ? new Date(row.updated_at) : null
+      if (!zeroedAt || Number.isNaN(zeroedAt.getTime())) continue
+      if (currentMonthBRT(zeroedAt) !== period) continue
+      if (zeroedAt.getTime() > lastExhaustedAt) {
+        lastExhaustedAt = zeroedAt.getTime()
+        lastExhaustedOn = row?.created_at ?? null
+      }
+    }
+    return { liveUnits, inUse, lastExhaustedOn }
   } catch {
-    return 0
+    return empty
   }
 }
 
@@ -135,10 +208,10 @@ export async function checkPoolBeforeAI(
     // Cortesia/org interna: nunca bloqueia (o consumo continua sendo medido).
     const { data: org } = await supabase
       .from('organizations')
-      .select('units_unlimited')
+      .select('units_unlimited, units_unlimited_until')
       .eq('id', orgId)
       .maybeSingle()
-    if (isPoolUnlimited({ orgUnitsUnlimited: org?.units_unlimited })) {
+    if (isPoolUnlimited({ orgUnitsUnlimited: org?.units_unlimited, orgUnitsUnlimitedUntil: org?.units_unlimited_until })) {
       return { ok: true, enforced: true, pool: -1, used: 0, remaining: Number.MAX_SAFE_INTEGER, unlimited: true }
     }
 
@@ -161,7 +234,8 @@ export async function checkPoolBeforeAI(
 
 
     // Add-on vivo faz parte do pool efetivo — o portão precisa aceitar o que vendemos.
-    const addonUnits = used >= pool ? await liveAddonUnits(supabase, orgId) : 0
+    const addonState = used >= pool ? await readAddonState(supabase, orgId, period) : null
+    const addonUnits = addonState?.liveUnits ?? 0
     const bal = computePoolBalance({ pool, used, addonUnits })
 
     if (bal.exhausted) {
@@ -177,6 +251,7 @@ export async function checkPoolBeforeAI(
         remaining: 0,
         overdraft,
         addonUnits,
+        addonExhaustedOn: addonState?.lastExhaustedOn ?? null,
       }
     }
 
@@ -196,6 +271,10 @@ export type PoolUsageSnapshot = {
   pct: number
   band: 80 | 100 | null
   unlimited: boolean
+  /** Pacote extra em uso quando o saldo do plano já acabou. */
+  addonInUse?: AddonInUse | null
+  /** Faixa de 80% do próprio pacote em uso (nunca a soma plano + pacote). */
+  addonBand?: 80 | null
 }
 
 /**
@@ -214,10 +293,10 @@ export async function readPoolUsageSnapshot(
 
     const { data: org } = await supabase
       .from('organizations')
-      .select('units_unlimited')
+      .select('units_unlimited, units_unlimited_until')
       .eq('id', orgId)
       .maybeSingle()
-    if (isPoolUnlimited({ orgUnitsUnlimited: org?.units_unlimited })) {
+    if (isPoolUnlimited({ orgUnitsUnlimited: org?.units_unlimited, orgUnitsUnlimitedUntil: org?.units_unlimited_until })) {
       return { period, pool: -1, used: 0, addonUnits: 0, effective: -1, pct: 0, band: null, unlimited: true }
     }
 
@@ -239,8 +318,20 @@ export async function readPoolUsageSnapshot(
     }
 
     // Só consulta add-ons quando o uso já se aproxima da primeira faixa (80%).
-    const addonUnits = used >= pool * 0.8 ? await liveAddonUnits(supabase, orgId) : 0
+    const addonState = used >= pool * 0.8 ? await readAddonState(supabase, orgId, period) : null
+    const addonUnits = addonState?.liveUnits ?? 0
     const bal = computePoolBalance({ pool, used, addonUnits })
+
+    // Saldo do plano acabou e há pacote em uso: a faixa passa a ser a do pacote.
+    const addonInUse = !bal.exhausted && used >= pool ? addonState?.inUse ?? null : null
+    if (addonInUse) {
+      return {
+        period, pool, used, addonUnits, effective: bal.effective, pct: bal.pct,
+        band: null, unlimited: false,
+        addonInUse, addonBand: addonUsageBand(addonInUse),
+      }
+    }
+
     const ratio = bal.effective > 0 ? used / bal.effective : 0
     const band: 80 | 100 | null = bal.exhausted ? 100 : ratio >= 0.8 ? 80 : null
 

@@ -3,9 +3,22 @@ import { QUERY_TOPICS } from '../pipeline/queryTopics.ts'
 import { findUndoCandidate } from '../pipeline/turnMemory.ts'
 import { ACCOUNT_EXIT_CAPABILITIES, AMOUNT_QUOTE_CONTRACT, SUBCATEGORY_STATE_CONTRACT, TURN_APP_ONLY_CAPABILITIES, TURN_SUBCATEGORY_STATES, WORKSPACE_QUOTE_CONTRACT } from '../../_shared/whatsapp/turnContract.ts'
 
+/**
+ * Variante das descrições (Onda 2, Passo B). `current` é o que a produção
+ * envia. `lean` troca SÓ o texto de descrições que repetem uma regra já
+ * escrita no system prompt por uma referência curta a ela — mesmos campos,
+ * tipos, enums e obrigatórios. Só a bancada pede `lean`, para provar por
+ * família antes de qualquer troca.
+ */
+export type TurnToolsVariant = 'current' | 'lean'
+
 // A regra completa de direção (DIRECTION_CONTRACT) vive UMA vez no system
 // prompt; repeti-la em cada campo custava ~600 tokens por turno.
 const DIRECTION_REF = 'Siga a REGRA DE DIREÇÃO do sistema: income só com menção literal de entrada dita pela pessoa; sem ela, expense.'
+// Variante `lean`: as duas definições abaixo já vão inteiras no system prompt
+// (turn-prompt.ts importa os mesmos contratos); o campo só aponta para elas.
+const AMOUNT_QUOTE_REF = 'Recorte LITERAL da fonte de onde o valor saiu, na forma exata em que apareceu (regra amount_quote do sistema). Sem esse trecho literal, não registre o valor.'
+const WORKSPACE_QUOTE_REF = 'Id copiado de <ESPACOS> para o espaço de destino DESTE lançamento, só quando a fala nomeia o espaço (regra de ESPAÇOS do sistema). OBRIGA workspace_quote.'
 const DIRECTION_QUOTE_REF = 'Recorte literal da fala que menciona a entrada e prova income (REGRA DE DIREÇÃO); nunca palavra que a pessoa não disse. Vazio quando expense.'
 
 
@@ -120,11 +133,13 @@ function tool(
  * do dado que nós mesmos enviamos. Sem isso o modelo devolvia item sem id e o
  * resolver degradava em silêncio pra "Outros › Geral" (13/08, trace 2107cbcf).
  */
-function subcategoryIdSchema(catalogIds?: string[], compact = false): Record<string, unknown> {
+function subcategoryIdSchema(catalogIds?: string[], compact = false, lean = false): Record<string, unknown> {
   const base = {
     type: 'string',
     description: compact
       ? 'ID de <CATALOGO_CATEGORIAS> (mesmo contrato de register_entries).'
+      : lean
+      ? 'ID copiado do catálogo da organização no contexto. Classifique o OBJETO do lançamento, nunca o lugar (regra de classificação do sistema). O lugar só classifica quando ele é o próprio objeto (mensalidade, diária, consumo sem produto nomeado).'
       : 'ID copiado do catálogo da organização no contexto. A classificação descreve o OBJETO do lançamento, nunca o lugar onde ele aconteceu: água comprada na academia é bebida, remédio comprado no mercado é farmácia. O lugar só classifica quando ele é o próprio objeto (mensalidade, diária, consumo sem produto nomeado).',
   }
   return catalogIds && catalogIds.length ? { ...base, enum: catalogIds } : base
@@ -136,6 +151,7 @@ function operationSchema(
   workspaceIds?: string[],
   cardIds?: string[],
   mediaSeqs?: number[],
+  lean = false,
 ): Record<string, unknown> {
   const knownNameId: Record<string, unknown> = {
     type: 'string',
@@ -157,7 +173,7 @@ function operationSchema(
         ? { type: 'number', enum: mediaSeqs, description: 'seq da entrada atual que prova esta operação.' }
         : { type: 'number', minimum: 1, description: 'seq da entrada atual que prova esta operação.' },
 
-      description: { type: 'string', description: 'Título completo decidido nesta única passada a partir da fonte atual: o NÚCLEO do objeto em linguagem natural, sem a moldura do ditado ("na compra de", "para o meu/minha", "gastei", "paguei") — "31 na compra de ração para o meu cachorro" tem título "Ração do cachorro". Normalizar a gramática do que foi dito é permitido; acrescentar fato não dito é inventar. O resolver preserva este valor; known_name_id nunca o substitui.' },
+      description: { type: 'string', description: lean ? 'Título completo decidido nesta única passada a partir da fonte atual, pela regra COMPLEMENTO DITADO do sistema: o núcleo do objeto, sem a moldura do ditado. O resolver preserva este valor; known_name_id nunca o substitui.' : 'Título completo decidido nesta única passada a partir da fonte atual: o NÚCLEO do objeto em linguagem natural, sem a moldura do ditado ("na compra de", "para o meu/minha", "gastei", "paguei") — "31 na compra de ração para o meu cachorro" tem título "Ração do cachorro". Normalizar a gramática do que foi dito é permitido; acrescentar fato não dito é inventar. O resolver preserva este valor; known_name_id nunca o substitui.' },
       description_source_span: {
         type: 'string',
         description: 'Trecho LITERAL da fonte que contém o OBJETO deste lançamento (o nome da coisa, loja ou serviço), copiado sem alteração. Valor, moeda e verbo NÃO são objeto: "oitenta e oito reais" não serve. Fica VAZIO — e no_detail vira true — quando a fala não nomeou objeto OU quando o nome saiu inaudível/ilegível (abafado, cortado, sobreposto, ou você hesitou entre duas palavras plausíveis). Os dois campos andam juntos: com no_detail=true, description e description_source_span são obrigatoriamente vazios; com no_detail=false, os dois são obrigatoriamente preenchidos.',
@@ -179,7 +195,7 @@ function operationSchema(
       },
 
       amount: { type: 'number', minimum: 0 },
-      amount_quote: { type: 'string', description: AMOUNT_QUOTE_CONTRACT },
+      amount_quote: { type: 'string', description: lean ? AMOUNT_QUOTE_REF : AMOUNT_QUOTE_CONTRACT },
       amount_line_totals: {
         type: 'array',
         items: { type: 'number', minimum: 0 },
@@ -188,11 +204,11 @@ function operationSchema(
 
       direction: { type: 'string', enum: ['expense', 'income'], description: DIRECTION_REF },
       direction_quote: { type: 'string', description: DIRECTION_QUOTE_REF },
-      subcategory_id: subcategoryIdSchema(catalogIds),
+      subcategory_id: subcategoryIdSchema(catalogIds, false, lean),
       catalog_label: { type: 'string' },
       subcategory_quote: {
         type: 'string',
-        description: 'Recorte LITERAL da fonte que nomeia o OBJETO classificado — a palavra "água", nunca o lugar ("academia"). Obrigatório quando subcategory_state é "catalogo".',
+        description: lean ? 'Recorte LITERAL da fonte que nomeia o OBJETO classificado, nunca o lugar. Obrigatório quando subcategory_state é "catalogo".' : 'Recorte LITERAL da fonte que nomeia o OBJETO classificado — a palavra "água", nunca o lugar ("academia"). Obrigatório quando subcategory_state é "catalogo".',
       },
       subcategory_confidence: { type: 'string', enum: ['alta', 'media', 'baixa'] },
       subcategory_state: { type: 'string', enum: [...TURN_SUBCATEGORY_STATES], description: SUBCATEGORY_STATE_CONTRACT },
@@ -206,7 +222,7 @@ function operationSchema(
       installments: {
         type: 'number',
         minimum: 2,
-        description: 'Número de parcelas. Só existe com marcador explícito de parcelamento na fonte ("parcelado em N vezes", "Nx", "em N vezes"). Número que faz parte do valor por extenso ("quinhentos e dezesseis") NÃO é parcela. Preencher este campo OBRIGA installments_quote.',
+        description: lean ? 'Número de parcelas, só com marcador explícito de parcelamento na fonte (regra PARCELAMENTO do sistema). Preencher este campo OBRIGA installments_quote.' : 'Número de parcelas. Só existe com marcador explícito de parcelamento na fonte ("parcelado em N vezes", "Nx", "em N vezes"). Número que faz parte do valor por extenso ("quinhentos e dezesseis") NÃO é parcela. Preencher este campo OBRIGA installments_quote.',
       },
       installment_amount: {
         type: 'number',
@@ -256,7 +272,7 @@ function operationSchema(
           workspace_id: {
             type: 'string',
             enum: workspaceIds,
-            description: WORKSPACE_QUOTE_CONTRACT,
+            description: lean ? WORKSPACE_QUOTE_REF : WORKSPACE_QUOTE_CONTRACT,
           },
           workspace_quote: { type: 'string' },
         }
@@ -318,7 +334,10 @@ export function buildTurnActionTools(
   envelope?: ContextEnvelope,
   /** Move I.21: `seq` das mídias REALMENTE enviadas neste turno (vazio em texto). */
   mediaSeqs?: number[],
+  /** Só a bancada passa `lean`; produção e demais chamadores ficam em `current`. */
+  variant: TurnToolsVariant = 'current',
 ): Record<string, unknown>[] {
+  const lean = variant === 'lean'
   // Ids reais deste turno. Sem envelope (bancada, testes), o campo segue string
   // livre — o contrato nunca inventa identidade que o contexto não entregou.
   const catalogIds = Object.keys(envelope?.catalog_ids ?? {})
@@ -366,6 +385,8 @@ export function buildTurnActionTools(
       enum: ['day', 'month', 'range', 'all'],
       description: compact
         ? 'Recorte temporal (day/month/range/all).'
+        : lean
+        ? 'Recorte de tempo pedido na fala (regra ALCANCE DA CONSULTA do sistema): `day`, `month`, `range` ou `all`.'
         : 'Recorte de tempo pedido na fala: `day` (hoje), `month` (um mês), `range` (janela com início e fim, ex.: "últimos 90 dias", "de junho a agosto") ou `all` (tudo desde o começo, "desde que comecei", "histórico completo").',
     },
     query_month: { type: 'string', description: compact ? 'AAAA-MM.' : 'AAAA-MM quando o recorte for um mês citado.' },
@@ -434,7 +455,7 @@ export function buildTurnActionTools(
   return [
     tool('register_entries', 'Registra operações financeiras completas. Fontes visuais são evidência: devolva operações, nunca linhas ou produtos impressos.', {
       ...commonFull,
-      operations: { type: 'array', minItems: 1, items: operationSchema(catalogIds, knownNameIds, workspaceIds, cardIds, mediaSeqs) },
+      operations: { type: 'array', minItems: 1, items: operationSchema(catalogIds, knownNameIds, workspaceIds, cardIds, mediaSeqs, lean) },
 
       screen_context: {
         type: 'string',
@@ -449,7 +470,7 @@ export function buildTurnActionTools(
       card_invoice: {
         type: 'object',
         additionalProperties: false,
-        description: 'Só quando a fonte é uma FATURA DE CARTÃO (print(s) ou PDF com várias compras do cartão, cabeçalho de fatura, ou lista do app com "parcela X/Y" por linha mesmo sem cabeçalho). Liga o modo fatura: cada operação é UMA cobrança desta fatura — amount = valor impresso na linha (a parcela deste mês, nunca parcela × total), installments/installment_current vêm do "X/Y" da linha, date = data impressa da compra. Omita em compra ditada, cupom ou comprovante.',
+        description: lean ? 'Só quando a fonte é uma FATURA DE CARTÃO (regra FATURA DE CARTÃO do sistema: prints ou PDF com várias compras do cartão, ou lista do app com "parcela X/Y" por linha mesmo sem cabeçalho). Liga o modo fatura: cada operação é UMA cobrança desta fatura. Omita em compra ditada, cupom ou comprovante.' : 'Só quando a fonte é uma FATURA DE CARTÃO (print(s) ou PDF com várias compras do cartão, cabeçalho de fatura, ou lista do app com "parcela X/Y" por linha mesmo sem cabeçalho). Liga o modo fatura: cada operação é UMA cobrança desta fatura — amount = valor impresso na linha (a parcela deste mês, nunca parcela × total), installments/installment_current vêm do "X/Y" da linha, date = data impressa da compra. Omita em compra ditada, cupom ou comprovante.',
         properties: {
           month: { type: 'string', description: 'Mês da fatura (AAAA-MM): o impresso no cabeçalho/vencimento, ou o mês que a pessoa disse nesta conversa ("considera dezembro"); sem nenhum dos dois, o mês atual (fatura aberta).' },
           month_quote: { type: 'string', description: 'Recorte literal com o NOME ou número do mês da fatura (ex.: "Fatura de dezembro", "vence 10/12/2026", "considera dezembro"). Data de compra de uma linha ("18/11/2026", "19 NOV") NUNCA é month_quote — só cabeçalho/rótulo da fatura, vencimento/fechamento ou a fala da pessoa. Sem esse recorte, o sistema usa o mês provado na rajada ou o mês atual — não deduza o mês pela data das compras.' },
@@ -460,7 +481,7 @@ export function buildTurnActionTools(
       printed_total: {
         type: 'number',
         minimum: 0,
-        description: 'Só em imagem de lista/extrato com vários gastos que exibe um TOTAL impresso no cabeçalho ou rodapé: esse valor total, para o sistema avisar se faltou ler algum item cortado/escondido. Nunca crie operação com a diferença. Omita em cupom de compra única.',
+        description: lean ? 'Só em imagem de lista/extrato com vários gastos e TOTAL impresso no cabeçalho ou rodapé (regra TOTAL DE DOCUMENTO do sistema): esse valor total, para o sistema avisar se faltou ler algum item. Omita em cupom de compra única.' : 'Só em imagem de lista/extrato com vários gastos que exibe um TOTAL impresso no cabeçalho ou rodapé: esse valor total, para o sistema avisar se faltou ler algum item cortado/escondido. Nunca crie operação com a diferença. Omita em cupom de compra única.',
       },
       printed_total_quote: {
         type: 'string',
@@ -484,7 +505,7 @@ export function buildTurnActionTools(
     tool('cancel_entries', 'Cancela lançamentos existentes apontados pelo contexto (recibo citado ou item claro em <LANCAMENTOS_RECENTES>). Sem lançamento apontado — como "não quero mais" ou "cancela" após aviso do sistema — NÃO use esta ferramenta; use redirect_to_app (delete_my_account / pause_messages).', {
       ...common, targets,
     }, ['targets', 'confidence']),
-    tool('query_finances', 'Só LÊ: nunca anuncia ajuste ("vou ajustar", "para a gente ajustar"). Se a pessoa aponta erro num lançamento de <LANCAMENTOS_RECENTES>, use edit_entries (ou pergunte QUAL). Consulta dados financeiros reais da organização quando a fala PEDE números, análise ou economia (total, saldo, lista, relatório, "onde posso economizar?", "como cortar gastos?"). Fronteiras: (1) se a mesma fala também RELATA entrada ou saída nova com valor (recebi, gastei, paguei, caiu, vendi), NÃO use esta ferramenta — use register_entries com follow_up_query; (2) contestar um valor já registrado ou apontar diferença/erro no total sem trazer o dado certo ("esse valor não tá certo", "tô com uma diferença de X") NÃO é consulta — use reply_conversation para acolher e pedir o dado. Para economia/cortes — ou quando a pessoa responde quanto entra por mês após você perguntar isso — use query_topic "savings_insight" (com declared_monthly_income + quote se ela disse a renda). Se a fala citar um gasto específico ("mercado", "farmácia", "uber"), devolva `focus_catalog_ids` com o id do catálogo de cada assunto citado. Em `reply`, responda com sua voz sem NUNCA afirmar que registrou ou gravou algo (consulta não grava): os números vão em seguida.', {
+    tool('query_finances', lean ? 'Só LÊ: nunca anuncia ajuste ("vou ajustar", "para a gente ajustar"). Consulta dados financeiros reais da organização quando a fala PEDE números, análise ou economia (total, saldo, lista, relatório, "onde posso economizar?", "como cortar gastos?"). Se a pessoa aponta erro num lançamento de <LANCAMENTOS_RECENTES>, use edit_entries (ou pergunte QUAL). Fronteiras: (1) se a mesma fala também RELATA entrada ou saída nova com valor (recebi, gastei, paguei, caiu, vendi), NÃO use esta ferramenta — use register_entries com follow_up_query; (2) contestar um valor já registrado ou apontar diferença/erro no total sem trazer o dado certo ("esse valor não tá certo", "tô com uma diferença de X") NÃO é consulta — use reply_conversation para acolher e pedir o dado. Economia/cortes e renda mensal declarada: regra ECONOMIA do sistema (query_topic "savings_insight"). Se a fala citar um gasto específico ("mercado", "farmácia", "uber"), devolva `focus_catalog_ids` com o id do catálogo de cada assunto citado.' : 'Só LÊ: nunca anuncia ajuste ("vou ajustar", "para a gente ajustar"). Se a pessoa aponta erro num lançamento de <LANCAMENTOS_RECENTES>, use edit_entries (ou pergunte QUAL). Consulta dados financeiros reais da organização quando a fala PEDE números, análise ou economia (total, saldo, lista, relatório, "onde posso economizar?", "como cortar gastos?"). Fronteiras: (1) se a mesma fala também RELATA entrada ou saída nova com valor (recebi, gastei, paguei, caiu, vendi), NÃO use esta ferramenta — use register_entries com follow_up_query; (2) contestar um valor já registrado ou apontar diferença/erro no total sem trazer o dado certo ("esse valor não tá certo", "tô com uma diferença de X") NÃO é consulta — use reply_conversation para acolher e pedir o dado. Para economia/cortes — ou quando a pessoa responde quanto entra por mês após você perguntar isso — use query_topic "savings_insight" (com declared_monthly_income + quote se ela disse a renda). Se a fala citar um gasto específico ("mercado", "farmácia", "uber"), devolva `focus_catalog_ids` com o id do catálogo de cada assunto citado. Em `reply`, responda com sua voz sem NUNCA afirmar que registrou ou gravou algo (consulta não grava): os números vão em seguida.', {
       ...common,
       ...buildQueryProps(false),
     }, ['query_topic', 'confidence']),

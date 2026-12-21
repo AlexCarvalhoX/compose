@@ -3444,6 +3444,11 @@ export async function resolveTurn(args: {
   /** O portão já negou acesso: o mesmo decisor só pode conversar, sem ferramentas de escrita. */
   blockedAccess?: { reason: string; url: string }
   /**
+   * SÓ BANCADA: descrições enxutas das ferramentas (Onda 2, Passo B). Produção
+   * nunca passa — o padrão é `current`, byte a byte o que já era enviado.
+   */
+  toolsVariant?: 'current' | 'lean'
+  /**
    * SÓ BANCADA: dia (AAAA-MM-DD, BRT) da conversa original. Produção nunca
    * passa — o relógio é sempre `todayBRT()`. Reproduzir "do mês" em 01/10
    * com o relógio de hoje mede outra pergunta.
@@ -3639,7 +3644,7 @@ export async function resolveTurn(args: {
    */
   const allowedTools = args.blockedAccess
     ? buildBlockedAccessTools(args.envelope, mediaSeqs)
-    : buildTurnActionTools(args.envelope, mediaSeqs)
+    : buildTurnActionTools(args.envelope, mediaSeqs, args.toolsVariant ?? 'current')
   const UNDO_TOOL_NAME = 'undo_change'
   const hasUndoTool = allowedTools.some((t: any) => t?.function?.name === UNDO_TOOL_NAME)
   const callGateway = async (maxTokens: number, opts: { withoutUndo?: boolean } = {}) => {

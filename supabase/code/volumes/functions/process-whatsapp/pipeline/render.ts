@@ -3664,7 +3664,12 @@ export function renderUsagePreWarning(args: {
   const prefix = n ? `${n}, ` : ''
   const minPrice = formatPricingBRL(CREDIT_ADDON_MIN_PRICE_BRL)
 
-  return `Aviso rápido: ${prefix}você já usou *${args.pct}%* das suas unidades deste mês. Se precisar de mais antes da virada do mês, há pacotes extras a partir de ${minPrice} ou opção de trocar de plano em ${URLS.upgrade}`
+  return [
+    `📊 ${prefix}você já usou *${args.pct}%* das suas unidades de IA deste mês — bom ritmo mantendo tudo em dia por aqui. 🧡`,
+    '',
+    `Se precisar de mais fôlego antes da virada do mês, há pacotes extras a partir de ${minPrice} ou opção de trocar de plano:`,
+    `👉 ${URLS.upgrade}`,
+  ].join('\n')
 }
 
 export function renderFallback(name?: string | null): string {

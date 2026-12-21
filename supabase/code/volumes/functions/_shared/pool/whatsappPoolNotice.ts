@@ -12,10 +12,12 @@
 import { currentMonthBRT } from '../dateUtils.ts'
 import { claimNotice } from '../whatsapp/noticeMemory.ts'
 import {
+  poolAddonUsageNoticeMessage,
   poolExhaustedMessage,
   poolExhaustedShortMessage,
   poolUsageNoticeMessage,
 } from '../whatsapp/copy/poolExhausted.ts'
+import { parseUnitsPerMessage } from '../unitsEstimate.ts'
 import {
   poolEnforcementEnabled,
   readPoolUsageSnapshot,
@@ -26,6 +28,21 @@ export const POOL_EXHAUSTED_NOTICE_TTL_SECONDS = 24 * 60 * 60
 export const POOL_USAGE_BAND_TTL_SECONDS = 35 * 24 * 60 * 60
 /** Avisos de 80%/100% só valem a partir da virada de dezembro (novembro teve régua antiga). */
 export const POOL_USAGE_NOTICE_START_PERIOD = '2026-12'
+
+/**
+ * Mediana real de unidades por mensagem (banco). Qualquer falha devolve null:
+ * o aviso sai sem estimativa, nunca com número chutado.
+ */
+export async function readUnitsPerMessage(supabase: any, organizationId: string): Promise<number | null> {
+  try {
+    if (typeof supabase?.rpc !== 'function') return null
+    const { data, error } = await supabase.rpc('units_per_message_estimate', { p_organization_id: organizationId })
+    if (error) return null
+    return parseUnitsPerMessage(data).median
+  } catch {
+    return null
+  }
+}
 
 /**
  * Devolve a fala fixa de cota esgotada sem gastar nenhuma inferência.
@@ -56,8 +73,13 @@ export async function resolvePoolExhaustedReply(
     quote: args.quote,
     messageType: args.messageType,
     receivedAt: args.receivedAt,
+    addonExhaustedOn: args.gate.addonExhaustedOn ?? null,
   }
-  return claimed ? poolExhaustedMessage(ctx) : poolExhaustedShortMessage(ctx)
+  if (!claimed) return poolExhaustedShortMessage(ctx)
+  return poolExhaustedMessage({
+    ...ctx,
+    unitsPerMessage: await readUnitsPerMessage(supabase, args.organizationId),
+  })
 }
 
 /**
@@ -72,12 +94,38 @@ export async function maybeBuildPoolUsageNotice(
     phone: string
     period?: string
   },
-): Promise<{ band: 80 | 100; text: string } | null> {
+): Promise<{ band: 80 | 100; text: string; addonId?: string } | null> {
   const period = args.period ?? currentMonthBRT()
   if (period < POOL_USAGE_NOTICE_START_PERIOD) return null
 
   const snap = await readPoolUsageSnapshot(supabase, args.organizationId, { period })
-  if (!snap || snap.unlimited || !snap.band) return null
+  if (!snap || snap.unlimited) return null
+
+  // Saldo do plano já acabou e a pessoa está gastando um pacote extra: o aviso
+  // é do próprio pacote, 1× por pacote (a chave mensal já foi usada antes da compra).
+  if (snap.addonInUse) {
+    if (snap.addonBand !== 80) return null
+    const claimedAddon = await claimNotice(supabase, {
+      organization_id: args.organizationId,
+      phone: args.phone,
+      key: `pool_addon_usage_80:${snap.addonInUse.id}`,
+      ttlSeconds: POOL_USAGE_BAND_TTL_SECONDS,
+      scope: 'org',
+    })
+    if (!claimedAddon) return null
+    return {
+      band: 80,
+      addonId: snap.addonInUse.id,
+      text: poolAddonUsageNoticeMessage({
+        purchased: snap.addonInUse.purchased,
+        remaining: snap.addonInUse.remaining,
+        purchasedAt: snap.addonInUse.purchasedAt,
+        unitsPerMessage: await readUnitsPerMessage(supabase, args.organizationId),
+      }),
+    }
+  }
+
+  if (!snap.band) return null
 
   const claimed = await claimNotice(supabase, {
     organization_id: args.organizationId,
@@ -96,6 +144,8 @@ export async function maybeBuildPoolUsageNotice(
       pool: snap.pool,
       addonUnits: snap.addonUnits,
       enforced: poolEnforcementEnabled(),
+      // Lida só aqui, depois do `claimNotice`: sem aviso, nenhuma consulta.
+      unitsPerMessage: await readUnitsPerMessage(supabase, args.organizationId),
     }),
   }
 }

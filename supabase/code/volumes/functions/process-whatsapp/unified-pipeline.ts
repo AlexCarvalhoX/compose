@@ -472,6 +472,7 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
         pool: poolGate.pool,
         used: poolGate.used,
         addon_units: poolGate.addonUnits,
+        addon_exhausted_on: poolGate.addonExhaustedOn ?? null,
       }
       return output()
     }
@@ -2516,7 +2517,7 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
         })
         if (poolNotice && separateNotices.add(poolNotice.text)) {
           currentOutput.separate_notices = separateNotices.list()
-          trace.metadata.pool_usage_notice = { band: poolNotice.band }
+          trace.metadata.pool_usage_notice = { band: poolNotice.band, addon_id: poolNotice.addonId ?? null }
         }
       } catch (error) {
         console.warn('[pool_usage_notice_failed]', error instanceof Error ? error.message : String(error))

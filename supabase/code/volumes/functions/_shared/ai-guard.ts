@@ -162,7 +162,7 @@ export async function preflight(supabase: any, args: PreflightArgs): Promise<Pre
           reason: 'pool_exhausted',
           ctx,
           fallbackResponse: jsonResponse(
-            poolExhaustedPayload({ pool: gate.pool, used: gate.used, addonUnits: gate.addonUnits }),
+            poolExhaustedPayload({ pool: gate.pool, used: gate.used, addonUnits: gate.addonUnits, addonExhaustedOn: gate.addonExhaustedOn ?? null }),
             429, cors,
           ),
         }
