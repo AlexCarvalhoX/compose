@@ -158,7 +158,10 @@ async function hashPhone(phone: string): Promise<string> {
 }
 
 function decodeDataUri(dataUri: string): { bytes: Uint8Array; mime: string } | null {
-  const match = /^data:([^;,]+);base64,(.+)$/s.exec(dataUri)
+  // O WhatsApp entrega áudio como `data:audio/ogg; codecs=opus;base64,…`. A
+  // forma antiga só aceitava `data:tipo;base64,` e recusava TODO áudio em
+  // silêncio (16/12/2026: 8 de 54 casos de áudio com mídia, o último em 25/08).
+  const match = /^data:([^;,]+)(?:;[^;,]*)*;base64,(.+)$/s.exec(dataUri)
   if (!match) return null
   try {
     const binary = atob(match[2])
@@ -184,6 +187,8 @@ function extensionFor(mime: string): string {
  * Arquiva o turno como caso quando ele se qualifica. Nunca lança: bancada de
  * prova não pode derrubar conversa de usuário.
  */
+export { decodeDataUri as decodeCaseMediaDataUri }
+
 export async function captureCaseIfNeeded(input: CaseCaptureInput): Promise<void> {
   try {
     const collecting = input.collect_session ?? await isCollectSessionActive(input.supabase, input.phone)
@@ -225,6 +230,15 @@ export async function captureCaseIfNeeded(input: CaseCaptureInput): Promise<void
           })
         }
       }
+    }
+    if (mediaUris.length && !archivedInputs.length) {
+      // Mídia que não pôde ser guardada nunca mais some em silêncio.
+      console.error('[case_media_not_archived]', JSON.stringify({
+        trace_id: input.trace_id,
+        source: input.source,
+        inputs: mediaUris.length,
+        head: String(mediaUris[0] ?? '').slice(0, 40),
+      }))
     }
     // Texto separado da mídia é FATO próprio do turno: sem ele a bancada
     // reproduz como legenda e não prova o caminho real (I.12d).

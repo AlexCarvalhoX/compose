@@ -101,6 +101,20 @@ export const CONSENT_MEDIA_RETRY_NOTICE =
 
 const NON_DEDUPABLE = [HONEST_FAILURE_NOTICE, CONSENT_HOLD_FAILURE_NOTICE]
 
+/**
+ * Resultado do turno para a reação da mensagem (I.67): quem recebeu um aviso
+ * de falha não recebe ✅ — só some o ⏳. Fonte única: o próprio texto de
+ * falha, que mora neste arquivo.
+ */
+export type TurnOutcome = 'done' | 'failed'
+export function turnOutcomeFromReply(text: string | null | undefined): TurnOutcome {
+  const t = (text ?? '').trim()
+  if (!t) return 'done'
+  return NON_DEDUPABLE.some((notice) => t === notice.trim()) || t === CONSENT_MEDIA_RETRY_NOTICE.trim()
+    ? 'failed'
+    : 'done'
+}
+
 export function isNonDedupableNotice(text: string): boolean {
   const t = (text ?? '').trim()
   if (NON_DEDUPABLE.some((notice) => t === notice.trim())) return true

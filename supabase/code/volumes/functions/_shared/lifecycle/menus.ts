@@ -92,7 +92,6 @@ export function buildLifecycleMenu(
     // Resposta livre cai direto no Gemini da pipeline existente.
     case 'welcome_d0':
     case 'tour_d1':
-    case 'first_register_celebration':
     case 'onboarding_d2_value_tip':
     case 'onboarding_d7_summary':
     case 'inactivity_d3':

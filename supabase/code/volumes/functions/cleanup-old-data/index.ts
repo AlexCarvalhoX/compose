@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.95.3'
 import { requireCronAuth } from '../_shared/cronAuth.ts'
-import { aiConsentRequestNotice } from '../_shared/whatsapp/consentNotice.ts'
+import { aiConsentRequestNotice, aiConsentUnverifiedPhoneNotice, CONSENT_NOTICE_VERSION } from '../_shared/whatsapp/consentNotice.ts'
+import { markConsentAsked } from '../_shared/whatsapp/consentReply.ts'
 import { buildEvolutionEndpoint, resolveInstanceName } from '../_shared/evolutionUrl.ts'
 import { isWithinAllowedWindow } from '../_shared/lifecycle/types.ts'
 import { phoneVariantsForLookup } from '../_shared/phoneNormalize.ts'
@@ -62,7 +63,7 @@ Deno.serve(async (req) => {
     // Reconciliação periódica: o aceite pode ser salvo mesmo se a chamada
     // imediata de liberação falhar. Nenhuma mensagem depende de nova fala.
     const { data: consentHolds, error: consentLookupError } = await supabase
-      .from('whatsapp_consent_holds').select('id, user_id, phone, instance_name, organization_id, expires_at, release_outcome, queue_id, reminder_count, last_reminder_at')
+      .from('whatsapp_consent_holds').select('id, user_id, phone, instance_name, organization_id, expires_at, release_outcome, queue_id, reminder_count, last_reminder_at, message_type')
       .is('release_outcome', null).order('received_at', { ascending: true }).limit(200)
     if (consentLookupError) console.error('[consent_cleanup_lookup]', consentLookupError)
     // Jobs barrados pelo portão sem guarda (falha de gravação) de quem já aceitou.
@@ -73,7 +74,7 @@ Deno.serve(async (req) => {
       ...((orphanUsers as string[] | null) || []),
     ])]
     for (const userId of users) {
-      const { data: profile } = await supabase.from('profiles').select('ai_consent_at, ai_consent_declined_at, full_name').eq('user_id', userId).maybeSingle()
+      const { data: profile } = await supabase.from('profiles').select('ai_consent_at, ai_consent_declined_at, full_name, phone_verified_at').eq('user_id', userId).maybeSingle()
 
       // Sem decisão (nem aceite, nem recusa): lembrete proativo.
       if (!profile?.ai_consent_at && !profile?.ai_consent_declined_at) {
@@ -105,7 +106,7 @@ Deno.serve(async (req) => {
         const recentNotice = (recentAssistant || []).some((r: any) => {
           const status = r.metadata?.status
           if (status === 'ai_consent_bot') return true
-          if (status === 'ai_consent_required' || status === 'ai_consent_held') {
+          if (status === 'ai_consent_required' || status === 'ai_consent_held' || status === 'ai_consent_unverified') {
             return Date.now() - new Date(r.created_at).getTime() < REMINDER_CADENCE_MS
           }
           return false
@@ -119,12 +120,16 @@ Deno.serve(async (req) => {
           console.warn('[consent_reminder_no_instance]', userId, oldest.phone.slice(-4))
           continue
         }
-        const text = aiConsentRequestNotice(profile?.full_name)
+        const heldKind = oldest.message_type === 'audio' || oldest.message_type === 'image' ? oldest.message_type : 'text'
+        // "Responda *1*" só para número confirmado: os demais ouvem onde confirmar.
+        const phoneConfirmed = !!profile?.phone_verified_at
+        const text = phoneConfirmed ? aiConsentRequestNotice(profile?.full_name, heldKind) : aiConsentUnverifiedPhoneNotice(profile?.full_name, heldKind)
         const ok = await sendEvolutionText(instance, oldest.phone, text)
         if (!ok) {
           console.error('[consent_reminder_send_failed]', userId, oldest.phone.slice(-4))
           continue // falha não queima o teto nem a cadência — tenta de novo na próxima hora
         }
+        await markConsentAsked(supabase, userId, phoneConfirmed ? CONSENT_NOTICE_VERSION.request : CONSENT_NOTICE_VERSION.unverified)
         // Cadência durável: grava na guarda (nunca memória de módulo).
         const { error: reminderUpdateError } = await supabase
           .from('whatsapp_consent_holds')
@@ -140,7 +145,7 @@ Deno.serve(async (req) => {
           content: text,
           media_type: null,
           delivered: true,
-          metadata: { status: 'ai_consent_required', capability_id: 'system:ai_consent_required', intent_source: 'system_path', delivered: true, proactive_reminder: true },
+          metadata: { status: phoneConfirmed ? 'ai_consent_required' : 'ai_consent_unverified', capability_id: 'system:ai_consent_required', intent_source: 'system_path', delivered: true, proactive_reminder: true },
         })
         if (convError) console.error('[consent_reminder_conversation_write]', convError)
         console.log('[consent_reminder_sent]', userId, oldest.phone.slice(-4), `#${(oldest.reminder_count ?? 0) + 1}`)

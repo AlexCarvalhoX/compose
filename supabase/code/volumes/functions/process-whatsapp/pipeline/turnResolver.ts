@@ -532,6 +532,8 @@ export interface TurnPlan {
   confidence: number
   reasoning_quote?: string
   dropped_not_anchored?: number
+  /** Itens descartados pela conferência, com o motivo — rastro de auditoria. */
+  discards?: Array<{ reason: string; description?: string; amount?: number; quote?: string }>
   /** Move I.54: itens que a IA mandou sem valor (fato dito, valor não dito). */
   dropped_no_amount?: number
   /** Termos literais dos itens sem valor (para o aviso do turno misto). */
@@ -539,6 +541,8 @@ export interface TurnPlan {
 
   /** Leitura econômica da mídia feita pelo modelo — fonte de citação e conferência. */
   source_reading?: string
+  /** A IA não devolveu a leitura; `source_reading` foi montada das frases ouvidas dos itens. */
+  source_reading_synthesized?: boolean
   source_readings?: Array<{ seq: number; message_id: string; reading: string }>
   /**
    * Imagem: que tela é + instituição/produto financeiro visíveis (banco escrito
@@ -723,9 +727,15 @@ export function quoteLooksLikeMoney(quote: string): boolean {
  * (20/08/2026, áudio "oitenta e oito reais": o modelo mandou no_detail:false e
  * o título saiu inventado.)
  */
+const ORDINAL_NAME_RX = /(?:^|[^\p{L}\p{N}])\d+[ºª°](?=$|[^\p{L}\p{N}])/u
+
 export function spanNamesObject(span: string): boolean {
   const s = normText(span ?? '').trim()
   if (!s) return false
+  // Ordinal escrito ("13º", "1ª") é nome, não dinheiro: conferido no texto
+  // original, antes de a limpeza de símbolos reduzi-lo a número puro
+  // (15/12/2026, trace dd39ed0b: "Primeira parcela do 13º" perdeu o título).
+  if (ORDINAL_NAME_RX.test(String(span ?? ''))) return true
   const words = s.split(/[^a-z0-9]+/).filter(Boolean)
   return words.some((w) => (
     !/\d/.test(w)
@@ -925,9 +935,38 @@ export function isAmountAnchored(
     .map((v) => digitsOf(String(v)))
     .filter((d) => !!d)
   if (!candidates.length) return false
-  return candidates.some((d) =>
+  if (candidates.some((d) =>
     quoteDigits.includes(d) || d.includes(quoteDigits) || sourceDigits.includes(d)
-  )
+  )) return true
+  // Centavos ditos soltos junto de algarismos (16/12/2026, trace ee11dceb:
+  // "Supergás 102 e 5" → 102,05). Colar algarismos dá "1025" contra "10205" e
+  // o item caía mesmo com a citação literal na fala. A conferência é
+  // aritmética da própria citação; qual leitura vale é decisão da IA.
+  const readings = digitCentsReadings(quote)
+  const spoken = [item.amount, item.installment_amount, item.total_amount]
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v) && v > 0)
+  if (spoken.some((v) => readings.some((r) => Math.abs(r - v) < 0.005))) {
+    console.info('[amount_quote_anchored_by_digit_cents]', JSON.stringify({ quote, amount: item.amount }))
+    return true
+  }
+  return false
+}
+
+/**
+ * Leituras possíveis de "<inteiro> e|com <centavos>" escrito em algarismos.
+ * "102 e 5" admite 102,05 e 102,50; "113 com 22" só 113,22. Só confere — o
+ * valor gravado continua sendo o que a IA decidiu.
+ */
+export function digitCentsReadings(quote: string): number[] {
+  const m = normText(quote ?? '').match(/(\d[\d.]*)\s*(?:reais|real)?\s+(?:e|com)\s+(\d{1,2})(?!\d)/)
+  if (!m) return []
+  const whole = Number(m[1].replace(/\./g, ''))
+  const cents = Number(m[2])
+  if (!Number.isFinite(whole) || !Number.isFinite(cents)) return []
+  const out = [Number((whole + cents / 100).toFixed(2))]
+  if (m[2].length === 1 && cents > 0) out.push(Number((whole + cents / 10).toFixed(2)))
+  return out
 }
 
 
@@ -2054,6 +2093,22 @@ function validateTurnPlanInternal(
       })).filter((entry: { seq: number; message_id: string; reading: string }) =>
         Number.isFinite(entry.seq) && entry.seq > 0 && !!entry.message_id && !!entry.reading)
     : []
+  // Leituras da MESMA mídia são uma fonte só. O contrato só deixa a operação
+  // apontar o número da mídia (`source_seq` é enum das mídias enviadas), mas a
+  // IA pode devolver uma leitura por linha impressa: 1 foto com 3 compras veio
+  // como leituras 1, 2 e 3, todas as operações apontando "1", e os nomes das
+  // linhas 2 e 3 foram trocados por "Gasto sem detalhe" (17/12/2026, turno
+  // d7948a8e). Com duas ou mais mídias, cada operação só confere na mídia dela.
+  const readingOfSameMedia = (seq: number | undefined): string => {
+    if (!sourceReadings.length) return ''
+    const join = (entries: Array<{ reading: string }>) => entries.map((entry) => entry.reading).join('\n')
+    const mediaIds = new Set(sourceReadings.map((entry: { message_id: string }) => entry.message_id))
+    if (mediaIds.size === 1) return join(sourceReadings)
+    const pointed = sourceReadings.find((entry: { seq: number }) => entry.seq === seq)
+    return pointed
+      ? join(sourceReadings.filter((entry: { message_id: string }) => entry.message_id === pointed.message_id))
+      : ''
+  }
   const reading = sourceReadings.length
     ? sourceReadings.map((entry: { seq: number; reading: string }) => `[${entry.seq}] ${entry.reading}`).join('\n')
     : (typeof raw?.source_reading === 'string' ? raw.source_reading.trim() : '')
@@ -2181,8 +2236,26 @@ function validateTurnPlanInternal(
 
   const items: TurnItem[] = []
   let droppedNotAnchored = 0
+  // Motivo de cada descarte, para o rastro do turno (antes só `console.warn`).
+  const discards: Array<{ reason: string; description?: string; amount?: number; quote?: string }> = []
+  const noteDiscard = (reason: string, item: { description?: string; amount?: number; amount_quote?: string }) => {
+    discards.push({
+      reason,
+      description: String(item.description ?? '').slice(0, 80) || undefined,
+      amount: Number.isFinite(Number(item.amount)) ? Number(item.amount) : undefined,
+      quote: String(item.amount_quote ?? '').slice(0, 80) || undefined,
+    })
+  }
 
   let inputItems = action === 'registrar' ? rawItemsForAction : []
+  // Mídia sem `source_readings`: a frase ouvida de cada item é o que a IA
+  // registrou da fala. Serve para dizer o que foi ouvido e para a auditoria;
+  // NÃO entra em nenhuma conferência de valor, cartão ou parcela.
+  const heardReading = source === 'media' && !reading
+    ? [...new Set((Array.isArray(rawItemsForAction) ? rawItemsForAction : [])
+        .map((entry: any) => String(entry?.source_quote ?? '').trim())
+        .filter((v: string) => !!v))].join('. ').slice(0, 600)
+    : ''
   let purchase: TurnPurchase | undefined
   const purchaseNode = raw?.purchase
   if (contentKind === 'purchase_document' && purchaseNode) {
@@ -2516,11 +2589,11 @@ function validateTurnPlanInternal(
     // auditável. Derrubar o turno por dúvida estrutural foi exatamente a
     // regressão de 19→20/08 (guard `reject-codes-are-closed-list`).
     if (source === 'media' && sourceReadings.length) {
-      const sourceReading = sourceReadings.find((entry: { seq: number }) => entry.seq === item.source_seq)
+      const sourceReading = readingOfSameMedia(item.source_seq)
       const quoted = [item.description_source_span, item.source_quote, item.amount_quote]
         .filter((value): value is string => !!value?.trim())
       const mismatch = !sourceReading
-        || quoted.some((value) => !normText(sourceReading.reading).includes(normText(value)))
+        || quoted.some((value) => !normText(sourceReading).includes(normText(value)))
       if (mismatch) {
         console.warn('[burst_source_provenance_weak]', JSON.stringify({
           index: i,
@@ -2549,11 +2622,7 @@ function validateTurnPlanInternal(
       // Move I.21: quando o turno tem UMA leitura só, ela É a fonte da operação
       // — ligar 1 para 1 é transporte de identidade, não escolha semântica.
       const matchingReading = sourceReadings.length
-        ? (
-          sourceReadings.find((entry: { seq: number }) => entry.seq === item.source_seq)?.reading
-          ?? (sourceReadings.length === 1 ? sourceReadings[0].reading : '')
-          ?? ''
-        )
+        ? readingOfSameMedia(item.source_seq)
         : provenReading
       // Move I.53 — resposta curta a <PERGUNTA_ABERTA> ("Compra na internet" →
       // pergunta valor → "1.608"): a fala literal do usuário que abriu a
@@ -2568,8 +2637,17 @@ function validateTurnPlanInternal(
       // Em texto que confirma/complementa <MIDIA_RECENTE>, `companionReading`
       // também é fonte literal provada — sem ele os títulos viravam "Gasto sem
       // detalhe" mesmo quando o dinheiro passava por `provenReading` (Move I.47).
+      // Mídia sem leitura devolvida (16/12/2026, 4 áudios de 15 viraram "Gasto
+      // sem detalhe" com o nome dito): a sentinela "(áudio em anexo)" NÃO é
+      // fonte — contava como fonte e reprovava todo título. O que sobrou da
+      // fala é a frase ouvida do próprio item, a mesma regra de
+      // `isAmountAnchored`.
+      const heardPhrase = source === 'media' && !String(matchingReading ?? '').trim()
+        ? String(it?.source_quote ?? '').trim()
+        : ''
+      const literalRaw = source === 'media' && MEDIA_SENTINEL_RX.test(String(rawMessage ?? '')) ? '' : rawMessage
       const sourceForTitle = source === 'media'
-        ? [matchingReading, rawMessage, turnTexts].filter((v) => !!String(v ?? '').trim()).join('\n')
+        ? [matchingReading, heardPhrase, literalRaw, turnTexts].filter((v) => !!String(v ?? '').trim()).join('\n')
         : [rawMessage, companionReading, openQuestionSource].filter((v) => !!String(v ?? '').trim()).join('\n')
       const objectSpan = String(item.description_source_span ?? '').trim()
       const spanNamesRealObject = !!objectSpan && spanNamesObject(objectSpan)
@@ -2642,7 +2720,8 @@ function validateTurnPlanInternal(
       const provedNow = moneyDigits.length > 0 && moneyDigits.some((d) => rawDigits.includes(d))
       if (!provedNow) {
         droppedNotAnchored++
-        console.warn('[linked_target_register_blocked]', JSON.stringify({
+        noteDiscard('linked_target_needs_money_in_message', item)
+      console.warn('[linked_target_register_blocked]', JSON.stringify({
           description: item.description,
           amount: item.amount,
           quote: item.amount_quote,
@@ -2669,6 +2748,9 @@ function validateTurnPlanInternal(
       // não recusa — o turno segue e grava. Na dúvida é despesa; a pessoa
       // corrige depois ("isso foi receita"), e a fala dela vira a citação.
       item.direction = 'expense'
+      // O rótulo neutro acompanha a direção FINAL: despesa nunca se chama
+      // "Recebimento sem detalhe" (15/12/2026, trace dd39ed0b).
+      if (item.description === 'Recebimento sem detalhe') item.description = 'Gasto sem detalhe'
       console.warn('[income_direction_unanchored]', JSON.stringify({
         description: item.description,
         amount: item.amount,
@@ -2724,6 +2806,7 @@ function validateTurnPlanInternal(
     }
     if (it?.__pre_anchored !== true && !amountFromLineSum && !isAmountAnchored(item, rawMessage, source, provenReading)) {
       droppedNotAnchored++
+      noteDiscard('amount_not_anchored', item)
       console.warn(
         '[turn_resolver_amount_not_anchored]',
         JSON.stringify({
@@ -2749,6 +2832,7 @@ function validateTurnPlanInternal(
       )
     ) {
       droppedNotAnchored++
+      noteDiscard('amount_quote_truncated_cents', item)
       console.warn('[amount_quote_truncated_cents]', JSON.stringify({
         description: item.description,
         amount: item.amount,
@@ -2765,6 +2849,8 @@ function validateTurnPlanInternal(
       const openQuestionForObs = source === 'text' && envelope ? findOpenQuestion(envelope) : null
       const obsReading = [
         provenReading,
+        // Mídia sem leitura: a frase ouvida do item é a fonte (mesma regra do título).
+        source === 'media' && !String(provenReading ?? '').trim() ? String(it?.source_quote ?? '') : '',
         openQuestionForObs?.user_text ?? '',
         openQuestionForObs?.reading ?? '',
       ].filter((v) => !!String(v ?? '').trim()).join('\n')
@@ -3138,7 +3224,8 @@ function validateTurnPlanInternal(
     confidence: Number.isFinite(Number(raw.confidence)) ? Number(raw.confidence) : 0,
     reasoning_quote: raw.reasoning_quote ? String(raw.reasoning_quote) : undefined,
 
-    source_reading: reading || undefined,
+    source_reading: reading || heardReading || undefined,
+    source_reading_synthesized: !reading && !!heardReading ? true : undefined,
     source_readings: sourceReadings.length ? sourceReadings : undefined,
     screen_context: screenContext || undefined,
     coverage_complete: raw?.coverage_complete === true
@@ -3151,6 +3238,7 @@ function validateTurnPlanInternal(
     purchase,
 
     dropped_not_anchored: droppedNotAnchored,
+    discards: discards.length ? discards : undefined,
     dropped_no_amount: droppedNoAmount || undefined,
     dropped_no_amount_terms: droppedNoAmountTerms.length ? droppedNoAmountTerms.slice(0, 5) : undefined,
     grounding_source: source,
@@ -3552,13 +3640,17 @@ export async function resolveTurn(args: {
   const allowedTools = args.blockedAccess
     ? buildBlockedAccessTools(args.envelope, mediaSeqs)
     : buildTurnActionTools(args.envelope, mediaSeqs)
-  const callGateway = async (maxTokens: number) => {
+  const UNDO_TOOL_NAME = 'undo_change'
+  const hasUndoTool = allowedTools.some((t: any) => t?.function?.name === UNDO_TOOL_NAME)
+  const callGateway = async (maxTokens: number, opts: { withoutUndo?: boolean } = {}) => {
     const body: Record<string, unknown> = {
       model: activeModel,
       messages,
       max_tokens: maxTokens,
       reasoning: { effort: 'low' },
-      tools: allowedTools,
+      tools: opts.withoutUndo
+        ? allowedTools.filter((t: any) => t?.function?.name !== UNDO_TOOL_NAME)
+        : allowedTools,
       tool_choice: 'required',
     }
     return await fetchAiChat(body, { apiKey })
@@ -3623,6 +3715,21 @@ export async function resolveTurn(args: {
     let maxTokens = budget.max_tokens
     let callStartedAt = Date.now()
     let resp = await callGateway(maxTokens)
+
+    // Move I.67: rede de segurança. Recusa 400 com "desfazer" na lista é
+    // refeita UMA vez sem ela (o provedor já recusou o pedido inteiro por
+    // causa dessa ferramenta). A recusa fica registrada mesmo se a segunda
+    // tentativa passar: falha sem linha é queda invisível.
+    if (!resp.ok && resp.status === 400 && hasUndoTool) {
+      const refusedBody = await resp.text().catch(() => '')
+      recordFailedCall(`http_400:${refusedBody.slice(0, 200)}`)
+      console.warn('[turn_resolver_400_undo_retry]', JSON.stringify({
+        trace_id: args.trace_id ?? null,
+        tools: allowedTools.length,
+      }))
+      callStartedAt = Date.now()
+      resp = await callGateway(maxTokens, { withoutUndo: true })
+    }
 
     if (!resp.ok) {
       const body = await resp.text().catch(() => '')
@@ -3900,7 +4007,9 @@ export async function resolveTurn(args: {
     // Rajada multimodal: a prova só existe se a MESMA resposta devolveu uma
     // leitura para cada identidade enviada, na mesma ordem. Sem isso não há
     // como saber qual arquivo provou título/valor — commit parcial é proibido.
-    if (groundingSource === 'media' && (args.mediaInputs?.length ?? 0) > 1) {
+    // Desfazer não lê dinheiro da mídia nem carrega leituras (I.67): usa alvos
+    // e memória do turno, então fica fora desta prova.
+    if (groundingSource === 'media' && (args.mediaInputs?.length ?? 0) > 1 && (parsed as any)?.action !== 'desfazer') {
       const expectedInputs = args.mediaInputs ?? []
       const returned: any[] = Array.isArray((parsed as any)?.source_readings) ? (parsed as any).source_readings : []
       const identitiesMatch = returned.length === expectedInputs.length

@@ -1514,13 +1514,17 @@ Deno.serve(async (req) => {
           try {
             // Move I.55: o ✅ segue a regra do ⏳ (sempre), com o remoteJid
             // original (contas @lid/9º dígito davam 404 sem ele).
-            if (interpreted.deliverySuccess) {
+            // Move I.67: turno que terminou em aviso de falha não recebe ✅;
+            // só some o ⏳ (inclusive nas mensagens fundidas).
+            const turnFailed = result?.turn_outcome === 'failed'
+            const ackOutcome: 'done' | 'failed' = turnFailed ? 'failed' : 'done'
+            if (interpreted.deliverySuccess || turnFailed) {
               const instance = job?.raw_payload?.instance || job?.raw_payload?.data?.instance
               const messageId = job?.raw_payload?.data?.key?.id || job?.message_id
               const fromMe = !!job?.raw_payload?.data?.key?.fromMe
               const remoteJid = job?.raw_payload?.data?.key?.remoteJid || undefined
               if (instance && messageId && !job?.raw_payload?.data?.message?.albumMessage) {
-                closeInstantAck({ instance, phone: job.phone, messageId, fromMe, remoteJid }, 'done').catch(() => {})
+                closeInstantAck({ instance, phone: job.phone, messageId, fromMe, remoteJid }, ackOutcome).catch(() => {})
               }
               const mergedIds: string[] = Array.isArray(job?.raw_payload?.merged_message_ids)
                 ? job.raw_payload.merged_message_ids
@@ -1528,7 +1532,7 @@ Deno.serve(async (req) => {
               if (instance && mergedIds.length > 0) {
                 for (const mergedId of mergedIds) {
                   if (mergedId && mergedId !== messageId) {
-                    closeInstantAck({ instance, phone: job.phone, messageId: mergedId, fromMe, remoteJid }, 'done').catch(() => {})
+                    closeInstantAck({ instance, phone: job.phone, messageId: mergedId, fromMe, remoteJid }, ackOutcome).catch(() => {})
                   }
                 }
               }

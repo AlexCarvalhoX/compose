@@ -44,6 +44,7 @@ import { template as dbHealthAlert } from './db-health-alert.tsx'
 import { template as emailVerifyCode } from './email-verify-code.tsx'
 import { template as whatsappInstanceAlert } from './wa-instance-alert.tsx'
 import { template as aiGatewayAlert } from './ai-gateway-alert.tsx'
+import { template as accountDeleteAlert } from './account-delete-alert.tsx'
 
 export const TEMPLATES: Record<string, TemplateEntry> = {
   'welcome': welcome,
@@ -81,6 +82,7 @@ export const TEMPLATES: Record<string, TemplateEntry> = {
   'email-verify-code': emailVerifyCode,
   'whatsapp-instance-alert': whatsappInstanceAlert,
   'ai-gateway-alert': aiGatewayAlert,
+  'account-delete-alert': accountDeleteAlert,
 }
 
 /**
@@ -114,6 +116,7 @@ export const TEMPLATE_TIERS: Record<string, TemplateTier> = {
   'db-health-alert': 'essential',
   'whatsapp-instance-alert': 'essential',
   'ai-gateway-alert': 'essential',
+  'account-delete-alert': 'essential',
   'admin-new-subscription': 'essential',
   'admin-subscription-event': 'essential',
   // ——— Opcionais (engajamento) ———

@@ -1263,12 +1263,12 @@ export function renderBatchAutoRegistered(args: {
   if (estimatedSubIndices.length === 1) {
     const n = estimatedSubIndices[0]
     footerWarnings.push(
-      `💡 _Não achei a subcategoria certa pra ${ref(n)} — me diz ${editExample(n, 'sub <nome da subcategoria>')} que eu aprendo._`,
+      `💡 _Não achei a subcategoria certa pra ${ref(n)}. Me diz qual é que eu ajusto._`,
     )
   } else if (estimatedSubIndices.length >= 2) {
     const list = estimatedSubIndices.join(', ')
     footerWarnings.push(
-      `💡 _Não achei subcategoria certa pra ${estimatedSubIndices.length} itens (${list}) — me diz "item ${estimatedSubIndices[0]} sub <nome da subcategoria>" que eu aprendo._`,
+      `💡 _Não achei a subcategoria certa pra ${estimatedSubIndices.length} itens (${list}). Me diz o número do item e a subcategoria que eu ajusto._`,
     )
   }
 
@@ -1287,12 +1287,12 @@ export function renderBatchAutoRegistered(args: {
   if (specificEstimatedSubIndices.length === 1) {
     const n = specificEstimatedSubIndices[0]
     footerWarnings.push(
-      `💡 _Subcategoria estimada pra ${ref(n)} — me diz ${editExample(n, 'sub <nome da subcategoria>')} se quiser ajustar._`,
+      `💡 _Estimei a subcategoria de ${ref(n)}. Se não for essa, me diz qual é que eu ajusto._`,
     )
   } else if (specificEstimatedSubIndices.length >= 2) {
     const list = specificEstimatedSubIndices.join(', ')
     footerWarnings.push(
-      `💡 _Subcategorias estimadas pra ${specificEstimatedSubIndices.length} itens (${list}) — me diz "item ${specificEstimatedSubIndices[0]} sub <nome da subcategoria>" se quiser ajustar._`,
+      `💡 _Estimei a subcategoria de ${specificEstimatedSubIndices.length} itens (${list}). Se alguma não for, me diz o número do item e a certa que eu ajusto._`,
     )
   }
 
@@ -1310,10 +1310,16 @@ export function renderBatchAutoRegistered(args: {
   // Respiro: recibo de UM lançamento fecha com UMA linha só, por prioridade
   // (⚠️ categoria/parcelamento › 💡 subcategoria › ✏️ convite de ajuste).
   // Três dicas empilhadas num recibo de uma linha viram poluição.
+  // Lote (I.67, 17/12/2026): mesma prioridade. Avisos que pedem ação (⚠️)
+  // ficam todos; dica educativa (💡) entra no máximo UMA e só quando não há
+  // ⚠️; o convite de ajuste some quando o rodapé já ensina a ajustar. Um
+  // recibo de 3 itens saía com 4 linhas de rodapé.
+  const actionLines = footerWarnings.filter((line) => line.startsWith('⚠️'))
+  const tipLines = footerWarnings.filter((line) => !line.startsWith('⚠️'))
   const footerLines = single
     ? (footerWarnings.length > 0 ? [footerWarnings[0]] : [])
-    : footerWarnings
-  const closing = single && footerLines.length > 0 ? '' : contextHint
+    : (actionLines.length > 0 ? actionLines : tipLines.slice(0, 1))
+  const closing = footerLines.length > 0 ? '' : contextHint
 
   return [
     header,
@@ -2073,7 +2079,7 @@ const APP_REDIRECT_COPY: Record<AppRedirectReason, string> = {
     `👉 Excluir conta: *https://${URLS.deleteAccount}*`,
   ].join('\n'),
   pause_messages: [
-    'Entendi. Você pode pausar as mensagens proativas da Axia no app (avisos de cobrança e segurança continuam sempre).',
+    'Entendi. Você pode pausar as mensagens proativas da Axia no app (os avisos importantes da sua conta continuam sempre).',
     '',
     `👉 Pausar mensagens: *https://${URLS.messagePreferences}*`,
   ].join('\n'),
@@ -2092,7 +2098,7 @@ export function renderAccountExitReply(args: {
   const spoken = (args.aiReply ?? '').trim()
   const linkLines: string[] = []
   if (unique.includes('pause_messages') && !spoken.includes(URLS.messagePreferences)) {
-    linkLines.push(`👉 Pausar mensagens (cobrança e avisos importantes continuam): https://${URLS.messagePreferences}`)
+    linkLines.push(`👉 Pausar mensagens (avisos importantes da conta continuam): https://${URLS.messagePreferences}`)
   }
   if (unique.includes('delete_my_account') && !spoken.includes(URLS.deleteAccount)) {
     linkLines.push(`👉 Excluir conta (definitivo): https://${URLS.deleteAccount}`)

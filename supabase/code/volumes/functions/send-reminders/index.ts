@@ -16,6 +16,8 @@ import { buildEvolutionEndpoint } from '../_shared/evolutionUrl.ts'
 import { phoneVariantsForLookup } from '../_shared/phoneNormalize.ts'
 import { billDigest, type DigestItem } from '../_shared/push/copy.ts'
 import { humanizeTaxonomyLabel } from '../_shared/whatsapp/textPolish.ts'
+import { aiConsentCloserLine, aiConsentUnverifiedCloserLine, CONSENT_NOTICE_VERSION } from '../_shared/whatsapp/consentNotice.ts'
+import { markConsentAsked } from '../_shared/whatsapp/consentReply.ts'
 import {
   MONDAY_OPENERS, FRIDAY_OPENERS, MONDAY_CLOSERS, FRIDAY_CLOSERS,
   MONDAY_CONTEXT_EMPTY, MONDAY_FAREWELLS, PENDING_INVITE, PENDING_LINKS,
@@ -591,7 +593,13 @@ Deno.serve(async (req) => {
           const formatBRL = (v: number) => Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
           let msg = ''
           // Primeiro nome de quem recebe (voz da Axia: sempre pessoal).
-          const { data: recProf } = await supabase.from('profiles').select('full_name').eq('user_id', ownerUserId).maybeSingle()
+          const { data: recProf } = await supabase.from('profiles').select('full_name, ai_consent_at, ai_consent_declined_at, phone_verified_at').eq('user_id', ownerUserId).maybeSingle()
+          // Quem ainda não decidiu sobre a IA não é convidado a escrever: o fecho
+          // vira o pedido do "sim" (leitura falha = fecho normal, nunca pedido às cegas).
+          const undecidedAi = !!recProf && !recProf.ai_consent_at && !recProf.ai_consent_declined_at
+          // "Responda *1*" só para número confirmado (o banco recusa o aceite dos demais).
+          const needsAiConsent = undecidedAi && !!recProf.phone_verified_at
+          const needsPhoneConfirm = undecidedAi && !recProf.phone_verified_at
           const recipientName = String(recProf?.full_name || '').trim().split(/\s+/)[0] || null
 
           // Histórico de últimas 8 semanas pra evitar repetir opener/closer/contexto
@@ -739,7 +747,7 @@ Deno.serve(async (req) => {
               msg += `\n${ctx.text}\n`
             }
 
-            msg += `\n${closer.text}`
+            msg += needsAiConsent ? `\n${aiConsentCloserLine()}\n\nBoa semana! 🧡` : needsPhoneConfirm ? `\n${aiConsentUnverifiedCloserLine()}\n\nBoa semana! 🧡` : `\n${closer.text}`
           } else {
             // ============================================================
             // Fechamento da semana (auditoria 14/08).
@@ -998,7 +1006,11 @@ Deno.serve(async (req) => {
 
             // Um convite só: se a linha de contexto já convidou (semana sem
             // movimento na conta), o convite das pendências não repete.
-            if ((hasPendingBills || hasPendingReceivables) && ctxPool !== FRIDAY_CONTEXT_QUIET) {
+            if (needsAiConsent) {
+              msg += `\n${aiConsentCloserLine()}\n`
+            } else if (needsPhoneConfirm) {
+              msg += `\n${aiConsentUnverifiedCloserLine()}\n`
+            } else if ((hasPendingBills || hasPendingReceivables) && ctxPool !== FRIDAY_CONTEXT_QUIET) {
               msg += `\n${PENDING_INVITE[seed % PENDING_INVITE.length]}\n`
             }
 
@@ -1083,6 +1095,7 @@ Deno.serve(async (req) => {
           if (sendResp.ok) {
             whatsappSent++
             weeklyStats.sent++
+            if (needsAiConsent && ownerUserId) await markConsentAsked(supabase, ownerUserId, CONSENT_NOTICE_VERSION.closer)
             await supabase.from('notifications').insert({
               user_id: ownerUserId,
               organization_id: orgId,

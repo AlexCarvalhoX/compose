@@ -17,6 +17,7 @@ import { renderAgendaBatch } from '../_shared/agenda/agendaCopy.ts'
 import { settleEntry, renderSettleReply, renderSettleBatch, SETTLE_CAPABILITIES, type SettleCapability, type SettleOutcome } from './pipeline/settleEntry.ts'
 import { buildStatusEducationHint, buildStatusPreferenceNotice } from '../_shared/whatsapp/waStatusResolution.ts'
 import { createReceiptFooter } from '../_shared/whatsapp/receiptFooter.ts'
+import { incomeDowngradeNotice } from '../_shared/whatsapp/directionNotice.ts'
 import { buildPrintedTotalGapNotice } from '../_shared/whatsapp/printedTotalNotice.ts'
 import { composeSavingsAdvice } from '../_shared/savingsAdvisor.ts'
 import { discoverTipCandidate } from '../_shared/whatsapp/discoverTips.ts'
@@ -710,6 +711,8 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
           finalStage = `menu_card_choice_${applied.reason}`
           reply = applied.reason === 'expired'
             ? 'Essa pergunta do cartão já expirou aqui do meu lado. Se quiser, me diz "muda o cartão do <lançamento> pro <cartão>" que eu ajusto. 🙂'
+            : applied.reason === 'invoice_paid'
+            ? '💳 Não liguei o cartão porque a fatura de destino já consta como paga. Você pode conferir e ajustar pelo app. 🧡'
             : applied.reason === 'target_gone'
             ? 'Esse lançamento não está mais aqui — parece que foi apagado depois que eu perguntei. Se quiser registrar de novo, é só me mandar. 🙂'
             : 'Não consegui vincular esse cartão agora. Me diz o nome do cartão que eu tento de novo. 🙂'
@@ -1021,6 +1024,18 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
     memory.transcript = resolved.transcript ?? resolved.recognized_text ?? null
     memory.modelRaw = resolved.raw_tool_arguments ?? null
     memory.plan = resolved.plan ?? null
+    // Rastro durável de TODO turno (texto, áudio, imagem; sucesso e falha): o
+    // que a IA devolveu e o que a conferência descartou, com o motivo. Antes
+    // isso vivia só em log passageiro.
+    try {
+      const rawForTrace = typeof memory.modelRaw === 'string' ? memory.modelRaw : JSON.stringify(memory.modelRaw ?? '')
+      if (rawForTrace && rawForTrace !== '""') trace.metadata.model_raw = rawForTrace.slice(0, 6000)
+      const discards = (resolved.plan as { discards?: unknown[] } | null)?.discards
+      if (Array.isArray(discards) && discards.length) trace.metadata.discards = discards.slice(0, 10)
+      if ((resolved.plan as { source_reading_synthesized?: boolean } | null)?.source_reading_synthesized) {
+        trace.metadata.source_reading_missing = true
+      }
+    } catch { /* auditoria nunca derruba turno */ }
     memory.action = resolved.plan?.action ?? null
 
     /**
@@ -1471,6 +1486,8 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
           }))
           reply = applied.reason === 'expired'
             ? 'Essa pergunta do cartão já expirou aqui do meu lado. Se quiser, me diz "muda o cartão do <lançamento> pro <cartão>" que eu ajusto. 🙂'
+            : applied.reason === 'invoice_paid'
+            ? '💳 Não liguei o cartão porque a fatura de destino já consta como paga. Você pode conferir e ajustar pelo app. 🧡'
             : applied.reason === 'target_gone'
             ? 'Esse lançamento não está mais aqui — parece que foi apagado depois que eu perguntei. Se quiser registrar de novo, é só me mandar. 🙂'
             : 'Não consegui vincular esse cartão agora. Me diz o nome do cartão que eu tento de novo. 🙂'
@@ -2267,6 +2284,17 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
           source: String(source ?? 'text'),
         }))
       }
+      // Acréscimo I.64 — entrada sem prova anotada como despesa deixa de ser
+      // muda: UM aviso por recibo (mesmo em lote), só com o rodapé livre
+      // (pergunta viva vence), e ele ocupa a vaga da dica educativa.
+      if (plan.action === 'registrar' && registered.length > 0 && !footer.isBusy()) {
+        const downgraded = (plan.operations ?? []).filter((raw) => (raw as any)?.income_direction_unanchored === true).length
+        const directionNotice = incomeDowngradeNotice(downgraded)
+        if (directionNotice) {
+          reply = `${reply}\n\n${directionNotice}`
+          footer.markBusy()
+        }
+      }
       const educational = await footer.renderEducational()
       if (educational) {
         reply = `${reply}${educational.startsWith('\n') ? educational : `\n\n${educational}`}`
@@ -2536,7 +2564,10 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
       if (
         input.organization_id && input.inbound_message_id &&
         (source === 'audio' || source === 'image') &&
-        !citableArtifactWritten && durableReading
+        // Auditoria (16/12/2026, trace ee11dceb): turno de mídia sem leitura
+        // não deixava NADA — nem a resposta crua da IA. Agora basta a IA ter
+        // respondido para o turno ficar auditável.
+        !citableArtifactWritten && (durableReading || memory.modelRaw)
       ) {
         if (!memory.transcript) {
           console.info('[reading_persist_synthesized]', JSON.stringify({
@@ -2552,7 +2583,7 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
           user_id: input.user_id ?? null,
           phone: input.phone,
           source,
-          raw_text: durableReading,
+          raw_text: durableReading || null,
           transcript: memory.transcript,
           transcript_source: memory.transcript ? 'model_literal_one_pass' : null,
           media_url: input.media_url ?? null,

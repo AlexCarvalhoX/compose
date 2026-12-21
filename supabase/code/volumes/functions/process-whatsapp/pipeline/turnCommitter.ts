@@ -13,6 +13,7 @@ import type { ContextEnvelope } from './contextEnvelope.ts'
 import type { TurnItem, TurnPlan } from './turnResolver.ts'
 import { payableAmount, planIsSafeToExecute } from './turnExecutor.ts'
 import { resolveCardDueDate } from '../../_shared/cardDueDate.ts'
+import { billingMonthLabel, planCardLink, type CardLinkPlanRow } from '../../_shared/cardLinkPatch.ts'
 import { todayBRT } from '../../_shared/dateUtils.ts'
 import { renderBatchAutoRegistered, spaceReceiptLabel } from './render.ts'
 import { buildCardQuestion, persistCardQuestion } from './cardQuestion.ts'
@@ -80,6 +81,8 @@ export function editDiffLines(
     return opts?.subcategoryLabels?.[`${cat}:${sub}`] ?? humanizeTaxonomyLabel(sub)
   }
   const lines: string[] = []
+  const cardLinked = !!after.credit_card_id
+    && String(before.credit_card_id ?? '') !== String(after.credit_card_id ?? '')
   for (const field of EDIT_DIFF_FIELDS) {
     if (!(field.key in after)) continue
     const from = before[field.key] ?? null
@@ -88,6 +91,15 @@ export function editDiffLines(
       ? Math.abs(Number(from ?? 0) - Number(to ?? 0)) < 0.005
       : String(from ?? '') === String(to ?? '')
     if (same) continue
+    // Cartão ligado: fatura, vencimento e situação são consequência do cartão,
+    // não três mudanças separadas. A linha do cartão já diz a fatura e o
+    // rodapé já diz o vencimento.
+    if (cardLinked && ['data_compra', 'data_vencimento', 'status'].includes(field.key)) continue
+    if (field.key === 'credit_card_id' && cardLinked) {
+      const month = billingMonthLabel(after.billing_month)
+      lines.push(`${field.label}: ${show(from, field.kind)} → *${show(to, field.kind)}*${month ? ` · fatura de ${month}` : ''}`)
+      continue
+    }
     if (field.key === 'descricao' && isNeutralTitle(String(from ?? ''))) {
       lines.push(`${field.label}: *${String(to ?? '').trim() || '—'}*`)
       continue
@@ -811,6 +823,76 @@ export async function commitTurnPlan(args: {
         }
       }
 
+      // Cartão informado depois vale por inteiro (17/12/2026): gravar só o id
+      // deixou 3 compras fora da fatura e do limite enquanto o recibo dizia
+      // "Cartão: — → Nubank Casa". O pacote sai de `_shared/cardLinkPatch.ts`,
+      // o mesmo da resposta à pergunta "qual cartão?".
+      const cardLinkByTarget = new Map<string, Record<string, unknown>>()
+      const cardLinkSkipped = new Map<string, string>()
+      const cardLinkSiblings = new Map<string, Array<{ id: string; changes: Record<string, unknown> }>>()
+      const linkCardId = args.plan.action === 'editar' && changes.credit_card_id ? String(changes.credit_card_id) : ''
+      if (linkCardId) {
+        const card = (await loadCards(args.input, args.envelope)).get(linkCardId)
+        const expenseTargets = targets.filter((target) => target.table === 'contas_pagar')
+        if (card && expenseTargets.length) {
+          const cols = 'id, organization_id, data_compra, data_vencimento, parcela_atual, total_parcelas, credit_card_id, status, recurrence_group_id, billing_month'
+          const ids = expenseTargets.map((target) => target.id)
+          const { data: anchorRows, error: anchorError } = await args.input.supabase
+            .from('contas_pagar').select(cols).in('id', ids)
+          if (anchorError) return { ok: false, error: `card_link_context_failed:${anchorError.message}` }
+          const anchors = (anchorRows ?? []) as Array<CardLinkPlanRow & { organization_id: string }>
+          const groupIds = [...new Set(anchors.map((row) => row.recurrence_group_id).filter((g): g is string => !!g))]
+          let siblings: Array<CardLinkPlanRow & { organization_id: string }> = []
+          if (groupIds.length) {
+            const { data: siblingRows, error: siblingError } = await args.input.supabase
+              .from('contas_pagar').select(cols).in('recurrence_group_id', groupIds).neq('status', 'cancelado')
+            if (siblingError) return { ok: false, error: `card_link_context_failed:${siblingError.message}` }
+            siblings = ((siblingRows ?? []) as Array<CardLinkPlanRow & { organization_id: string }>)
+              .filter((row) => !ids.includes(row.id))
+          }
+          const draft = planCardLink({ anchors, siblings, card })
+          const paidMonths = new Set<string>()
+          if (draft.months.length) {
+            const moving = new Set([...ids, ...siblings.map((row) => row.id)])
+            const { data: paidRows, error: paidError } = await fetchAllRows<{ id: string; billing_month: string }>(() => args.input.supabase
+              .from('contas_pagar').select('id, billing_month')
+              .eq('credit_card_id', card.id).in('billing_month', draft.months).eq('status', 'pago').order('id', { ascending: true }))
+            if (paidError) return { ok: false, error: `card_link_context_failed:${paidError.message}` }
+            for (const row of (paidRows ?? []) as Array<{ id: string; billing_month: string }>) {
+              if (!moving.has(row.id)) paidMonths.add(String(row.billing_month))
+            }
+          }
+          const linkPlan = paidMonths.size ? planCardLink({ anchors, siblings, card, paidMonths }) : draft
+          for (const [id, patch] of linkPlan.anchors) cardLinkByTarget.set(id, patch)
+          for (const [id, month] of linkPlan.skipped) cardLinkSkipped.set(id, month)
+          const orgOf = new Map(siblings.map((row) => [row.id, row.organization_id]))
+          for (const sibling of linkPlan.siblings) {
+            const org = orgOf.get(sibling.id) ?? args.input.organization_id
+            if (!cardLinkSiblings.has(org)) cardLinkSiblings.set(org, [])
+            cardLinkSiblings.get(org)!.push(sibling)
+          }
+          if (cardLinkSkipped.size) {
+            const month = billingMonthLabel([...cardLinkSkipped.values()][0])
+            console.info('[card_link_invoice_paid]', JSON.stringify({ card_id: card.id, skipped: cardLinkSkipped.size }))
+            cardNotice = `${cardNotice ?? ''}\n\n💳 _Não liguei ao *${card.name}* porque a fatura de ${month} já consta como paga. Dá pra ajustar pelo app. 🧡_`
+          }
+        }
+      }
+      const changesFor = (target: (typeof targets)[number]): Record<string, unknown> => {
+        const base = changesForTarget(changes, target)
+        if (!linkCardId || target.table !== 'contas_pagar') return base
+        const pack = cardLinkByTarget.get(target.id)
+        if (pack) return { ...base, ...pack }
+        // Fatura de destino paga (ou linha sem data): não liga pela metade.
+        delete base.credit_card_id
+        return base
+      }
+
+      if (linkCardId && targets.every((target) => Object.keys(changesFor(target)).length === 0)) {
+        return { ok: true, reply: cardNotice?.trim() || '💳 Não liguei o cartão porque falta a data da compra ou o fechamento do cartão. Você pode conferir no app.',
+          affected_ids: [], planned_rows: 0, persisted_rows: 0, before_state: null, after_state: null, target_table: targets[0]?.table ?? null }
+      }
+
       // Cancelar uma OPERAÇÃO cancela todas as linhas dela (parcelas
       // incluídas), numa única transação. Editar age na linha âncora — a RPC
       // propaga campos descritivos e reconcilia a série quando necessário.
@@ -861,13 +943,19 @@ export async function commitTurnPlan(args: {
             target_id: target.id,
             target_table: target.table,
             expected_updated_at: seriesBootstrap.get(target.id) ?? target.updated_at,
-            changes: changesForTarget(changes, target),
+            changes: changesFor(target),
           }))
-        plannedEntries += entries.length
+        const anchorIds = new Set(entries.map((entry) => entry.target_id))
+        const siblingEntries = (cardLinkSiblings.get(orgId) ?? [])
+          .filter((sibling, index, all) => !anchorIds.has(sibling.id) && all.findIndex((other) => other.id === sibling.id) === index)
+          .map((sibling) => ({ operation: 'update' as const, target_id: sibling.id,
+            target_table: 'contas_pagar' as const, expected_updated_at: null, changes: sibling.changes }))
+        const allEntries = [...entries, ...siblingEntries]
+        plannedEntries += allEntries.length
         const { data, error } = await commitTurnRpc(args.input.supabase, {
           p_organization_id: orgId,
           p_user_id: args.input.user_id,
-          p_entries: entries,
+          p_entries: allEntries,
         })
         if (error) {
           // Diagnóstico: sem code/details/hint o lote grande falha em silêncio.
@@ -922,11 +1010,11 @@ export async function commitTurnPlan(args: {
           }
         }
         const rows = Number(data?.persisted_rows ?? 0)
-        if (rows !== entries.length) return { ok: false, error: 'atomic_commit_count_mismatch' }
+        if (rows !== allEntries.length) return { ok: false, error: 'atomic_commit_count_mismatch' }
         const orgPersisted = (Array.isArray(data?.persisted_entries) ? data.persisted_entries : []) as PersistedEntry[]
-        if (orgPersisted.length !== entries.length) return { ok: false, error: 'atomic_commit_payload_mismatch' }
+        if (orgPersisted.length !== allEntries.length) return { ok: false, error: 'atomic_commit_payload_mismatch' }
         orderedTargets.push(...orgTargets)
-        persisted.push(...orgPersisted)
+        persisted.push(...orgPersisted.slice(0, entries.length))
         affectedIds.push(...(Array.isArray(data?.affected_ids) ? data.affected_ids : []))
         persistedRows += rows
       }
@@ -943,24 +1031,31 @@ export async function commitTurnPlan(args: {
         const alreadyLines: string[] = []
         const lines = args.plan.action === 'cancelar'
           ? orderedTargets.map((target, index) => {
-            const description = target.description ?? 'Lançamento'
+            // Rótulo de ausência nunca é nome no recibo (igual ao registro).
+            const description = isNeutralTitle(String(target.description ?? '')) ? '' : (target.description ?? 'Lançamento')
             const amount = Number(target.amount ?? 0)
             const rows = target.row_ids?.length ?? 1
+            const name = description ? `*${description}* · ` : ''
             return rows > 1
-              ? `${index + 1}. *${description}* · série de ${rows} parcelas · ${formatBrl(amount)} cada`
-              : `${index + 1}. *${description}* · ${formatBrl(amount)}`
+              ? `${index + 1}. ${name}série de ${rows} parcelas · ${formatBrl(amount)} cada`
+              : `${index + 1}. ${name}${description ? formatBrl(amount) : `*${formatBrl(amount)}*`}`
           })
           : persisted.map((entry, index) => {
             const row = (entry.after ?? entry.before ?? {}) as Record<string, unknown>
             const before = (entry.before ?? {}) as Record<string, unknown>
-            const description = String(row.descricao ?? orderedTargets[index]?.description ?? 'Lançamento')
+            const rawDescription = String(row.descricao ?? orderedTargets[index]?.description ?? 'Lançamento')
+            // Rótulo de ausência nunca é nome no recibo (igual ao registro).
+            const neutral = isNeutralTitle(rawDescription)
+            const description = neutral ? '' : rawDescription
             const amount = Number(row.valor ?? orderedTargets[index]?.amount ?? 0)
            // Virou parcelado: o recibo mostra a parcela E o total, senão o
            // usuário lê "R$ 101,98" e acha que o valor da compra encolheu.
            const parcelas = Number(row.total_parcelas ?? 0)
            const head = parcelas > 1
-             ? `${index + 1}. *${description}* · ${parcelas}x de ${formatBrl(amount)} · total ${formatBrl(Number((amount * parcelas).toFixed(2)))}`
-             : `${index + 1}. *${description}* · ${formatBrl(amount)}`
+             ? `${index + 1}. ${neutral ? '' : `*${description}* · `}${parcelas}x de ${formatBrl(amount)} · total ${formatBrl(Number((amount * parcelas).toFixed(2)))}`
+             : neutral
+               ? `${index + 1}. *${formatBrl(amount)}*`
+               : `${index + 1}. *${description}* · ${formatBrl(amount)}`
             // "Atualizado" sem dizer O QUE mudou obriga o usuário a abrir o app
             // pra conferir (12/08/2026, trace 02f37aa4). O recibo mostra o campo
             // que de fato mudou, no formato antes → depois.

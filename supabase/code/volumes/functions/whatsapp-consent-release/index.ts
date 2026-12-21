@@ -5,7 +5,8 @@ import { createClient } from 'npm:@supabase/supabase-js@2.95.3'
 import { corsHeaders } from 'npm:@supabase/supabase-js@2.95.3/cors'
 import { buildEvolutionEndpoint, resolveInstanceName } from '../_shared/evolutionUrl.ts'
 import { safeEqual } from '../_shared/safeEqual.ts'
-import { aiConsentReleasedNotice, aiConsentDeclinedNotice } from '../_shared/whatsapp/consentNotice.ts'
+import { aiConsentReleasedNotice, aiConsentDeclinedNotice, CONSENT_NOTICE_VERSION } from '../_shared/whatsapp/consentNotice.ts'
+import { markConsentAsked, CONSENT_DECLINED_NOTICE_TTL_SECONDS } from '../_shared/whatsapp/consentReply.ts'
 import { claimNotice } from '../_shared/whatsapp/noticeMemory.ts'
 import { CONSENT_MEDIA_BUCKET, storeConsentMedia } from '../_shared/whatsapp/consentMedia.ts'
 
@@ -60,11 +61,14 @@ Deno.serve(async (req) => {
     // vencer (7 dias). Se a pessoa autorizar nesse prazo, ela é lida.
     const phone = pending[0].phone as string
     const orgId = pending[0].organization_id as string | null
-    const { data: prof } = await svc.from('profiles').select('full_name').eq('user_id', userId).maybeSingle()
-    const mayTalk = orgId ? await claimNotice(svc, { organization_id: orgId, phone, key: 'consent_declined', ttlSeconds: 30 * 86400, scope: 'phone' }) : false
+    const { data: prof } = await svc.from('profiles').select('full_name, phone_verified_at').eq('user_id', userId).maybeSingle()
+    // A fala diz "responda *1*": só sai para número confirmado (o banco recusa
+    // o aceite dos demais) e sempre grava o pedido, para o "1" valer na hora.
+    const mayTalk = orgId && prof?.phone_verified_at ? await claimNotice(svc, { organization_id: orgId, phone, key: 'consent_declined', ttlSeconds: CONSENT_DECLINED_NOTICE_TTL_SECONDS, scope: 'phone' }) : false
     if (mayTalk) {
       const instance = pending[0].instance_name || await resolveInstanceName(svc, { phone, organizationId: orgId })
-      if (!await sendText(phone, instance, aiConsentDeclinedNotice(prof?.full_name))) console.error('[consent_release] decline notice delivery failed')
+      if (await sendText(phone, instance, aiConsentDeclinedNotice(prof?.full_name))) await markConsentAsked(svc, userId, CONSENT_NOTICE_VERSION.request)
+      else console.error('[consent_release] decline notice delivery failed')
     }
     return json({ success: true, released: 0, held: pending.length })
   }

@@ -22,7 +22,7 @@ import { getOrgCards, type OrgCardLite } from '../../_shared/whatsapp/orgCards.t
 import { defaultWorkspace, resolveWorkspaceOrgId } from './workspaceRouting.ts'
 
 import { getWaStatusDefault } from '../../_shared/whatsapp/waStatusDefault.ts'
-import { loadTurnMemory, renderTurnMemoryBlock, type TurnMemoryRow } from './turnMemory.ts'
+import { loadTurnMemory, reconcileTurnMemory, renderTurnMemoryBlock, type TurnMemoryRow } from './turnMemory.ts'
 import { readState } from '../../_shared/whatsappInterceptor.ts'
 import { CARD_CHOICE_TTL_MS, type CardChoiceSlot } from './cardQuestion.ts'
 import { SUBCATEGORY_CHOICE_TTL_MS } from './classificationDispute.ts'
@@ -825,6 +825,14 @@ export async function buildContextEnvelope(args: {
     const status_preference: 'pago' | 'pendente' | null =
       orgRes === 'pago' || orgRes === 'pendente' ? orgRes : null
 
+    // Memória histórica não é alvo atual: confere no banco a situação real
+    // de cada lançamento que a memória aponta (vivo, cancelado, removido).
+    const reconciledMemory = await reconcileTurnMemory({
+      supabase,
+      memories: turnMemory ?? [],
+      orgIds: recentOrgIds,
+    })
+
     return {
       organization_id,
       catalog_org_id: catalogOrgId,
@@ -875,7 +883,7 @@ export async function buildContextEnvelope(args: {
           type: r.tipo ? String(r.tipo) : null,
           correction_count: Number(r.correction_count ?? 0),
         })),
-      turn_memory: turnMemory ?? [],
+      turn_memory: reconciledMemory,
       pending_menu: pendingMenu ?? null,
       quoted_target: null,
 
@@ -1524,7 +1532,7 @@ export function renderEnvelopeParts(
     ].join('\n'))
   }
 
-  const memoryBlock = renderTurnMemoryBlock(env.turn_memory ?? [])
+  const memoryBlock = renderTurnMemoryBlock(env.turn_memory ?? [], env.recent_entries ?? [])
 
   if (memoryBlock) hot.push(memoryBlock)
 

@@ -38,6 +38,7 @@ const EMAIL_TEMPLATES: Record<string, string> = {
   ai_gateway_down: 'ai-gateway-alert',
   ai_gateway_still_down: 'ai-gateway-alert',
   ai_gateway_recovered: 'ai-gateway-alert',
+  account_delete_failed: 'account-delete-alert',
 }
 
 const APP_URL = 'https://app-axia.com.br'

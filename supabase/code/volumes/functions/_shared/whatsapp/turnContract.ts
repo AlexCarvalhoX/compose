@@ -164,7 +164,8 @@ export const DIRECTION_CONTRACT =
   'direction padrão é expense. income só quando a fonte MENCIONA entrada de dinheiro para a pessoa, ' +
   'ou quando uma direção de entradas foi anunciada e confirmada em <CONVERSA_RECENTE>; ' +
   'nesse caso direction_quote é OBRIGATÓRIO: o recorte LITERAL da fala (atual ou anunciada) que menciona a entrada. ' +
-  'O recorte precisa, sozinho, dizer que o dinheiro ENTROU para a pessoa; palavra presente na fala que não diz isso não prova entrada. ' +
+  'O recorte precisa, sozinho, indicar dinheiro que ENTRA para a pessoa: um verbo de entrada ou o próprio nome de uma entrada dito por ela ("13º", "salário", "pró-labore"). Copie só o que foi dito, nunca acrescente verbo ausente da fala; palavra presente na fala que não indica entrada não prova. ' +
+  'Pagar a outra pessoa algo com nome de entrada ("paguei o 13º do funcionário") é expense. ' +
   'Valor com nome de pessoa, lugar ou objeto, sem menção de entrada, é expense. Na dúvida sobre a direção de um lançamento NOVO, expense. Nunca invente motivo de entrada. ' +
   'Esta regra decide só a direção de um lançamento novo; ela não decide se a mensagem é um lançamento novo. ' +
   'Quando a mensagem repete o valor de um item de <LANCAMENTOS_RECENTES> gravado há instantes e não deixa claro se é gasto novo ou complemento daquele item, escolha ask_clarification com UMA pergunta curta.'

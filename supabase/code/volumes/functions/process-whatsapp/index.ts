@@ -11,7 +11,7 @@ import { phoneVariantsForLookup } from '../_shared/phoneNormalize.ts'
 import { extractBearer, safeEqual } from '../_shared/safeEqual.ts'
 import { flagEnabled, flagNumber } from '../_shared/flags/registry.ts'
 import { INTENT_CONTRACT_VERSION } from '../_shared/whatsapp/intentContract.ts'
-import { HONEST_FAILURE_NOTICE, isNonDedupableNotice } from '../_shared/whatsapp/failureNotice.ts'
+import { HONEST_FAILURE_NOTICE, isNonDedupableNotice, turnOutcomeFromReply } from '../_shared/whatsapp/failureNotice.ts'
 import { acquireReplyLock, releaseReplyLock } from '../_shared/whatsapp/aiFailureCoordinator.ts'
 import { deliverSeparateNoticesInOrder } from '../_shared/whatsapp/separateNotice.ts'
 import { resolveCategoryAlias } from '../_shared/whatsapp/categoryAliasResolver.ts'
@@ -102,7 +102,8 @@ import { buildMediaDedupMenuText, persistMediaDedupMenuState } from '../_shared/
 import { commitReviewBatchDraft, createWhatsappReviewSession, formatWhatsappReviewLinkMessage } from '../_shared/whatsappReview.ts'
 import { normalizeToOrgSlug } from '../_shared/categoryNormalization.ts'
 import { assertAiConsent } from '../_shared/aiConsent.ts'
-import { aiConsentRequestNotice, aiConsentHeldNotice, aiConsentDeclinedNotice, aiConsentDeclinedHeldNotice } from '../_shared/whatsapp/consentNotice.ts'
+import { aiConsentRequestNotice, aiConsentHeldNotice, aiConsentAudioHeldNotice, aiConsentDeclinedNotice, aiConsentDeclinedHeldNotice, aiConsentGrantedNotice, aiConsentDeclinedInChatNotice, aiConsentUnverifiedPhoneNotice, aiConsentUnverifiedReplyNotice, aiConsentReplyRetryNotice, CONSENT_NOTICE_VERSION } from '../_shared/whatsapp/consentNotice.ts'
+import { parseConsentReply, markConsentAsked, recentConsentAskVersion, CONSENT_DECLINED_NOTICE_TTL_SECONDS } from '../_shared/whatsapp/consentReply.ts'
 import { storeConsentMedia } from '../_shared/whatsapp/consentMedia.ts'
 import { isEvolutionHealthy, markEvolutionHealthy } from './resilience/evolution-health.ts'
 import { persistPendingDelivery } from './resilience/redeliver.ts'
@@ -2867,6 +2868,8 @@ function buildProcessingResponse(args: {
     stage: args.stage ?? undefined,
     trace_id: args.trace_id ?? null,
     reply_message: args.reply_message,
+    // I.67: a fila decide a reação (✅ ou só tirar o ⏳) por este campo.
+    turn_outcome: turnOutcomeFromReply(args.reply_message),
     transaction_id: args.transaction_id ?? null,
   }
 }
@@ -8391,6 +8394,9 @@ Deno.serve(async (req) => {
   // Bancada de provas — rota lateral, OBSERVAÇÃO PURA (não comita, não envia).
   // Fica dentro desta função porque o pipeline e a service role key vivem aqui.
   if (new URL(req.url).searchParams.get('bench') === '1') {
+    // A verificação do navegador vem sem login: responde antes do portão de
+    // administrador, que continua valendo para o pedido de verdade.
+    if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
     return await handleBench(req, corsHeaders)
   }
 
@@ -8788,7 +8794,7 @@ Deno.serve(async (req) => {
           kind: 'final_error',
           messageId: messageId,
         })
-        return new Response(JSON.stringify({ success: true, action: 'ignored', reason: 'encrypted_edit_unreadable' }), {
+        return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'ignored', reason: 'encrypted_edit_unreadable' }), {
           status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         })
       }
@@ -8807,7 +8813,7 @@ Deno.serve(async (req) => {
         await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone || '', text: unsupportedMsg, kind: 'final_error', messageId: messageId })
       }
       // For stickers, reactions, contacts, locations — ignore silently
-      return new Response(JSON.stringify({ success: true, action: 'ignored', reason: `unsupported_${msgInfo.unsupportedReason}${msgInfo.unsupportedSubkind ? `_${msgInfo.unsupportedSubkind}` : ''}` }), {
+      return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'ignored', reason: `unsupported_${msgInfo.unsupportedReason}${msgInfo.unsupportedSubkind ? `_${msgInfo.unsupportedSubkind}` : ''}` }), {
         status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
@@ -8823,7 +8829,7 @@ Deno.serve(async (req) => {
         const msg = renderUnsupportedMediaReply({ kind: 'documento', pdfIngestEnabled: false, subkind: 'document_pdf' })
         await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone || '', text: msg, kind: 'final_error', messageId })
         console.info('[pdf_ingest_fallback]', JSON.stringify({ reason, file: msgInfo.fileName }))
-        return new Response(JSON.stringify({ success: true, action: 'ignored', reason: `pdf_${reason}` }), {
+        return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'ignored', reason: `pdf_${reason}` }), {
           status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         })
       }
@@ -8838,7 +8844,7 @@ Deno.serve(async (req) => {
       if (!extracted.ok && extracted.passwordProtected) {
         const pwMsg = '🔒 Esse PDF tem senha e eu não consigo abrir.\n\nSe for a fatura do cartão, baixa de novo no app do banco *sem senha* ou me manda *fotos das páginas* — eu leio do mesmo jeito.'
         await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone || '', text: pwMsg, kind: 'final_error', messageId })
-        return new Response(JSON.stringify({ success: true, action: 'ignored', reason: 'pdf_password_protected' }), {
+        return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'ignored', reason: 'pdf_password_protected' }), {
           status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         })
       }
@@ -9756,6 +9762,58 @@ Deno.serve(async (req) => {
       const consentDeny = await assertAiConsent(supabase, phoneUser.userId, corsHeaders)
       if (consentDeny) {
         typing.stop()
+        // Resposta ao pedido de permissão, lida SEM IA (`consentReply.ts`): a
+        // mensagem inteira é um "1"/"sim" (ou "não") e existe pedido recente
+        // gravado, com a informação de quem processa. O banco confere o número
+        // confirmado e aplica o piso do teste na mesma transação.
+        const consentReply = parseConsentReply(msgInfo.type, msgInfo.text)
+        // Número não confirmado: o banco recusa o aceite, então a conversa
+        // nunca pede um "1" que não vai valer (18/12/2026).
+        const { data: consentProfile } = await supabase.from('profiles').select('ai_consent_declined_at, phone_verified_at').eq('user_id', phoneUser.userId).maybeSingle()
+        let phoneUnverified = !!consentProfile && !consentProfile.phone_verified_at
+        const askedVersion = await recentConsentAskVersion(supabase, phoneUser.userId)
+        let consentReplyFailed = false
+        if (consentReply) {
+          if (askedVersion) {
+            const { data: decision, error: decisionError } = await supabase.rpc('record_ai_consent_from_whatsapp', {
+              p_user_id: phoneUser.userId,
+              p_decision: consentReply === 'grant' ? 'granted' : 'declined',
+              p_message_id: messageId || null,
+              p_notice_version: askedVersion,
+            })
+            if (decisionError) console.error('[ai_consent_reply] falha ao gravar', decisionError)
+            if (!decisionError && decision?.ok === true) {
+              let replyText: string | null = null
+              let replyStatus = 'ai_consent_granted'
+              if (consentReply === 'grant') {
+                let released = 0
+                try {
+                  const releaseResponse = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/whatsapp-consent-release`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
+                    body: JSON.stringify({ user_id: phoneUser.userId }),
+                  })
+                  const releaseBody = await releaseResponse.json().catch(() => ({}))
+                  released = typeof releaseBody?.released === 'number' ? releaseBody.released : 0
+                } catch (error) { console.error('[ai_consent_reply_release]', error) }
+                // Com guardadas, a liberação já agradece e avisa que está lendo.
+                if (released === 0) replyText = aiConsentGrantedNotice(phoneUser.userName || msgInfo.senderName, decision.trial_floor_applied === true)
+              } else {
+                replyText = aiConsentDeclinedInChatNotice()
+                replyStatus = 'ai_consent_declined_in_chat'
+              }
+              if (replyText) await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: replyText, kind: 'final_receipt', messageId: messageId })
+              await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, msgInfo.text || '', replyText || '[ai_consent_released]', null, { status: replyStatus, notice_version: askedVersion }, messageId || undefined)
+              // A decisão foi gravada: o turno deu certo e fecha com ✅.
+              return new Response(JSON.stringify({ success: true, turn_outcome: 'done', delivery_success: true, action: replyStatus, reply_message: replyText, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+            }
+            if (decision?.ok === false) {
+              console.warn('[ai_consent_reply_refused]', decision.reason)
+              if (decision.reason === 'phone_not_verified') phoneUnverified = true
+              else consentReplyFailed = true
+            } else consentReplyFailed = true
+          }
+        }
         // Mensagem NUNCA se perde: guarda durável, lida em ordem após o aceite
         // (`whatsapp-consent-release`). Sem IA tocando no conteúdo.
         let mediaPath: string | null = null
@@ -9782,7 +9840,10 @@ Deno.serve(async (req) => {
             return new Response(JSON.stringify({ success: false, error: 'consent_media_not_saved', retryable: true }), { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
           }
         }
-        const { error: holdErr } = await supabase.from('whatsapp_consent_holds').upsert({
+        // Resposta ao pedido ("1", "sim", "não") NUNCA entra na guarda: não é
+        // conteúdo para a IA ler depois, e guardada viraria vários "1" soltos
+        // processados como mensagem quando a pessoa liberasse.
+        const { error: holdErr } = consentReply ? { error: null } : await supabase.from('whatsapp_consent_holds').upsert({
           user_id: phoneUser.userId,
           organization_id: phoneUser.orgId || null,
           phone: msgInfo.phone,
@@ -9833,14 +9894,18 @@ Deno.serve(async (req) => {
           .order('created_at', { ascending: false })
           .limit(20)
         // I.41 — quem recusou recebe a fala que explica a escolha dele, não o pedido genérico.
-        const { data: consentProfile } = await supabase.from('profiles').select('ai_consent_declined_at').eq('user_id', phoneUser.userId).maybeSingle()
         const declinedConsent = !!consentProfile?.ai_consent_declined_at
-        const notices = (recentConsentNotice || []).filter((r: any) => ['ai_consent_required', 'ai_consent_held', 'ai_consent_declined', 'ai_consent_declined_held'].includes(r.metadata?.status))
+        const notices = (recentConsentNotice || []).filter((r: any) => ['ai_consent_required', 'ai_consent_held', 'ai_consent_declined', 'ai_consent_declined_held', 'ai_consent_unverified', 'ai_consent_unverified_reply', 'ai_consent_reply_retry'].includes(r.metadata?.status))
         let sentFull = notices.some((r: any) => r.metadata?.status === 'ai_consent_required')
-        if (declinedConsent) {
-          // Fala completa da recusa: 1x a cada 30 dias por pessoa (durável).
-          sentFull = !(await claimNotice(supabase, { organization_id: phoneUser.orgId ?? '', phone: msgInfo.phone, key: 'consent_declined', ttlSeconds: 30 * 86400, scope: 'phone' }))
+        if (declinedConsent && !phoneUnverified) {
+          // Fala completa da recusa: 1x por janela do pedido (durável). Sem
+          // pedido válido gravado, a fala completa volta — a curta diz
+          // "responda *1*" e só pode sair quando esse "1" vai valer.
+          const claimed = await claimNotice(supabase, { organization_id: phoneUser.orgId ?? '', phone: msgInfo.phone, key: 'consent_declined', ttlSeconds: CONSENT_DECLINED_NOTICE_TTL_SECONDS, scope: 'phone' })
+          sentFull = !!askedVersion && !claimed
         }
+        // Quem respondeu "1" sem pedido válido recebe o pedido completo, para o próximo "1" valer.
+        if (consentReply && !askedVersion) sentFull = false
         const sixH = Date.now() - 6 * 60 * 60 * 1000
         const sentRecent = notices.some((r: any) => new Date(r.created_at).getTime() >= sixH)
         let consentMsg: string | null = null
@@ -9852,18 +9917,37 @@ Deno.serve(async (req) => {
           const { BOT_HOLD_NEUTRAL_REPLY } = await import('../_shared/whatsapp/leadNurture.ts')
           const botReplied = (recentConsentNotice || []).some((r: any) => r.metadata?.status === 'ai_consent_bot')
           if (!botReplied) { consentMsg = BOT_HOLD_NEUTRAL_REPLY; status = 'ai_consent_bot' }
+        } else if (phoneUnverified) {
+          const heldKind = msgInfo.type === 'audio' || msgInfo.type === 'image' ? msgInfo.type : 'text'
+          const toldToday = notices.some((r: any) => r.metadata?.status === 'ai_consent_unverified')
+          // No máximo duas respostas curtas por dia: insistência não vira laço.
+          const repliedToday = notices.filter((r: any) => r.metadata?.status === 'ai_consent_unverified_reply').length
+          if (consentReply) { if (repliedToday < 2) { consentMsg = aiConsentUnverifiedReplyNotice(consentReply); status = 'ai_consent_unverified_reply' } }
+          else if (!toldToday) { consentMsg = aiConsentUnverifiedPhoneNotice(phoneUser.userName || msgInfo.senderName, heldKind); status = 'ai_consent_unverified' }
+        } else if (consentReplyFailed) {
+          consentMsg = aiConsentReplyRetryNotice(); status = 'ai_consent_reply_retry'
         } else if (declinedConsent) {
           if (!sentFull) { consentMsg = aiConsentDeclinedNotice(phoneUser.userName || msgInfo.senderName); status = 'ai_consent_declined' }
           else if (!sentRecent) { consentMsg = aiConsentDeclinedHeldNotice(); status = 'ai_consent_declined_held' }
-        } else if (!sentFull) consentMsg = aiConsentRequestNotice(phoneUser.userName || msgInfo.senderName)
-        else if (!sentRecent) { consentMsg = aiConsentHeldNotice(); status = 'ai_consent_held' }
+        } else if (!sentFull) consentMsg = aiConsentRequestNotice(phoneUser.userName || msgInfo.senderName, msgInfo.type === 'audio' || msgInfo.type === 'image' ? msgInfo.type : 'text')
+        else if (!sentRecent) { consentMsg = msgInfo.type === 'audio' ? aiConsentAudioHeldNotice() : aiConsentHeldNotice(); status = 'ai_consent_held' }
+        // `action` é o que a liberação lê na fila (`enqueue_whatsapp_consent_holds`):
+        // resposta ao pedido leva um nome que ela NUNCA reabre (um "1" solto não
+        // vira mensagem para a IA); mensagem guardada de número não confirmado
+        // leva o nome que ela reabre, para ser lida depois do aceite.
+        const queueAction = (s: string) => consentReply ? 'ai_consent_reply_unresolved' : s === 'ai_consent_unverified' ? 'ai_consent_held' : s
         if (!consentMsg) {
           console.log(`📥 Consentimento pendente — mensagem guardada sem novo aviso (${msgInfo.phone})`)
-          return new Response(JSON.stringify({ success: true, action: 'ai_consent_held_silent', transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+          // Nada foi lido: a fila só tira o ⏳ (sem ✅). `action` segue o mesmo, a liberação relê depois.
+          return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: queueAction('ai_consent_held_silent'), transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
         }
         await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: consentMsg, kind: 'final_error', messageId: messageId })
+        // Só o pedido completo (que diz quem processa) habilita o "1" na conversa.
+        if (status === 'ai_consent_required' || status === 'ai_consent_declined') await markConsentAsked(supabase, phoneUser.userId, CONSENT_NOTICE_VERSION.request)
+        // O aviso de número não confirmado também diz quem processa: o "1" vale assim que confirmar.
+        if (status === 'ai_consent_unverified') await markConsentAsked(supabase, phoneUser.userId, CONSENT_NOTICE_VERSION.unverified)
         await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, msgInfo.text || `[${msgInfo.type}]`, consentMsg, msgInfo.type === 'text' ? null : msgInfo.type, { status }, messageId || undefined)
-        return new Response(JSON.stringify({ success: true, action: status, reply_message: consentMsg, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: queueAction(status), reply_message: consentMsg, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
       }
       // Rede de segurança: aceite dado mas guardadas ainda presas → libera.
       const { count: pendingHolds } = await supabase
@@ -9932,7 +10016,7 @@ Deno.serve(async (req) => {
         : 'Recebi várias mensagens em sequência. Estou processando — aguarda alguns segundos antes de enviar a próxima.'
       await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: rateLimitMsg, kind: 'final_error', messageId: messageId })
       await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, msgInfo.text || `[${msgInfo.type}]`, rateLimitMsg, msgInfo.type === 'text' ? null : msgInfo.type, { status: 'rate_limited' }, messageId || undefined)
-      return new Response(JSON.stringify({ success: true, action: 'rate_limited', reply_message: rateLimitMsg, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'rate_limited', reply_message: rateLimitMsg, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
 
     // 3. Check plan usage limits
@@ -9975,7 +10059,7 @@ Deno.serve(async (req) => {
        console.log(`🔒 Plan limit suspended | Phone: ${msgInfo.phone} | Source: ${suspendOut.source}${suspendOut.error ? `(${suspendOut.error})` : ''}`)
       await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: blockMsg, kind: 'final_error', messageId: messageId })
       await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, msgInfo.text || `[${msgInfo.type}]`, blockMsg, msgInfo.type === 'text' ? null : msgInfo.type, { status: 'blocked_plan_limit' }, messageId || undefined)
-      return new Response(JSON.stringify({ success: true, action: 'blocked', blocked_reason: 'plan_limit', reply_message: blockMsg, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'blocked', blocked_reason: 'plan_limit', reply_message: blockMsg, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
 
     // NOTE: Usage counting (increment_usage) moved AFTER all PRE-AI GUARDs
@@ -10285,7 +10369,7 @@ Deno.serve(async (req) => {
               await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, msgInfo.text || '', honestText, null, {
                 action: 'unified_terminal_failure', pipeline: 'unified', trace_id: v3Result.trace_id,
               }, messageId || undefined)
-              return new Response(JSON.stringify({ success: true, action: 'unified_terminal_failure', pipeline: 'unified', trace_id: v3Result.trace_id, reply_message: honestText }), {
+              return new Response(JSON.stringify({ success: true, action: 'unified_terminal_failure', pipeline: 'unified', trace_id: v3Result.trace_id, reply_message: honestText, turn_outcome: 'failed' }), {
                 status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
               })
             }
@@ -10326,6 +10410,7 @@ Deno.serve(async (req) => {
           action: 'unified_terminal_exception',
           pipeline: 'unified',
           reply_message: honestText,
+          turn_outcome: 'failed',
         }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
       }
     }
@@ -10343,7 +10428,7 @@ Deno.serve(async (req) => {
             const expiredReply = 'Esse lote expirou. Me manda de novo que eu reconstruo a prévia.'
             await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: expiredReply, kind: 'final_error', messageId: messageId })
             await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, msgInfo.text, expiredReply, null, { action: 'batch_confirm_expired' }, messageId || undefined)
-            return new Response(JSON.stringify({ success: true, action: 'batch_confirm_expired', reply_message: expiredReply, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+            return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'batch_confirm_expired', reply_message: expiredReply, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
           }
 
           const committed = await commitBatchDraftReview({
@@ -10953,7 +11038,7 @@ Deno.serve(async (req) => {
             const fallbackReply = getRandomError('not_found_edit') + ' Me manda de novo o valor e do que foi?'
             await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: fallbackReply, kind: 'final_error', messageId: messageId })
             await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, msgInfo.text || '', fallbackReply, null, { action: 'duplicate_confirm_fallback' }, messageId || undefined)
-            return new Response(JSON.stringify({ success: true, action: 'duplicate_confirm_fallback', reply_message: fallbackReply, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+            return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'duplicate_confirm_fallback', reply_message: fallbackReply, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
           }
           } catch (dupConfirmErr) {
             const dupErrMsg = dupConfirmErr instanceof Error ? dupConfirmErr.message : 'unknown'
@@ -10966,7 +11051,7 @@ Deno.serve(async (req) => {
               error: dupErrMsg,
               interaction_status: 'error_recovered'
             }, messageId || undefined)
-            return new Response(JSON.stringify({ success: true, action: 'duplicate_confirm_error' }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+            return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'duplicate_confirm_error' }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
           }
         }
       }
@@ -11158,7 +11243,7 @@ Deno.serve(async (req) => {
             const fallbackReply = getRandomError('not_found_edit') + ' Me manda de novo o valor e do que foi?'
             await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: fallbackReply, kind: 'final_error', messageId: messageId })
             await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, msgInfo.text || '', fallbackReply, null, { action: 'date_confirm_fallback' }, messageId || undefined)
-            return new Response(JSON.stringify({ success: true, action: 'date_confirm_fallback', reply_message: fallbackReply, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+            return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'date_confirm_fallback', reply_message: fallbackReply, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
           }
           } catch (dateConfirmErr) {
             const dateErrMsg = dateConfirmErr instanceof Error ? dateConfirmErr.message : 'unknown'
@@ -11171,7 +11256,7 @@ Deno.serve(async (req) => {
               error: dateErrMsg,
               interaction_status: 'error_recovered'
             }, messageId || undefined)
-            return new Response(JSON.stringify({ success: true, action: 'date_confirm_error' }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+            return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'date_confirm_error' }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
           }
         }
       }
@@ -11736,7 +11821,7 @@ Deno.serve(async (req) => {
             : '📸 Essa imagem é muito pesada para eu processar. Pode enviar uma mais leve ou me descrever o conteúdo por texto?'
           await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: sizeMsg, kind: 'final_error', messageId: messageId })
           await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, `[${msgInfo.type} - too large]`, sizeMsg, msgInfo.type, { action: 'media_too_large' }, messageId || undefined)
-          return new Response(JSON.stringify({ success: true, action: 'media_too_large', reply_message: sizeMsg, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+          return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'media_too_large', reply_message: sizeMsg, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
         }
         currentMessage.mediaDataUri = mediaResult
         if (msgInfo.text) currentMessage.text = msgInfo.text
@@ -11810,7 +11895,7 @@ Deno.serve(async (req) => {
         message_type: msgInfo.type,
       }, messageId || undefined)
       return new Response(JSON.stringify({
-        success: true,
+        success: true, turn_outcome: 'failed',
         action: 'unified_media_download_failure',
         pipeline: 'unified',
         reply_message: honestText,
@@ -12129,7 +12214,7 @@ Deno.serve(async (req) => {
                   : '📸 Não consegui ler essa imagem. Pode me descrever em texto o lançamento (descrição + valor)?'
                 await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: honestText, kind: 'final_error', messageId: messageId })
                 await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, `[${msgInfo.type}]`, honestText, msgInfo.type, { action: 'lean_media_v3_passthrough_blocked', trace_id: v3Result.trace_id }, messageId || undefined)
-                return new Response(JSON.stringify({ success: true, action: 'lean_media_v3_passthrough_blocked', reply_message: honestText, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+                return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'lean_media_v3_passthrough_blocked', reply_message: honestText, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
               }
 
             } else {
@@ -12142,7 +12227,7 @@ Deno.serve(async (req) => {
               const honestText = pickHonestLeanMediaReply(msgInfo.type, fk)
               await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: honestText, kind: 'final_error', messageId: messageId })
               await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, `[${msgInfo.type}]`, honestText, msgInfo.type, { action: 'lean_media_honest_decline', failure_kind: fk }, messageId || undefined)
-              return new Response(JSON.stringify({ success: true, action: 'lean_media_honest_decline', failure_kind: fk, reply_message: honestText, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+              return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'lean_media_honest_decline', failure_kind: fk, reply_message: honestText, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
             }
           }
         } catch (leanErr) {
@@ -12152,7 +12237,7 @@ Deno.serve(async (req) => {
           const honestText = pickHonestLeanMediaReply(msgInfo.type, 'network_error')
           await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: honestText, kind: 'final_error', messageId: messageId })
           await saveConversation(supabase, msgInfo.phone, phoneUser.orgId, `[${msgInfo.type}]`, honestText, msgInfo.type, { action: 'unified_media_exception_decline' }, messageId || undefined)
-          return new Response(JSON.stringify({ success: true, action: 'unified_media_exception_decline', reply_message: honestText, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+          return new Response(JSON.stringify({ success: true, turn_outcome: 'failed', action: 'unified_media_exception_decline', reply_message: honestText, transaction_id: null }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
         }
         // Rota V2 multimodal REMOVIDA (higienização NLP-first, 08/08/2026):
         // zero turnos V2 em 30 dias e o Stage 0 do V3 é multimodal nativo.

@@ -33,6 +33,115 @@ export interface TurnMemoryRow {
   after_state: Record<string, unknown> | null
   undone_at: string | null
   created_at: string
+  /**
+   * Situação REAL de cada lançamento apontado (entry_refs + before_state.id),
+   * conferida no banco por `reconcileTurnMemory`. Ausente = não conferido
+   * (leitura falhou ou envelope antigo): nada é afirmado sobre o alvo.
+   */
+  ref_status?: Record<string, TurnMemoryRefStatus>
+}
+
+/**
+ * live = linha existe e não está cancelada; cancelled = status 'cancelado';
+ * deleted = linha ausente COM registro em `deletion_audit_log`;
+ * unknown = linha ausente SEM registro na trilha (nunca dizer "apagado").
+ */
+export type TurnMemoryRefStatus = 'live' | 'cancelled' | 'deleted' | 'unknown'
+
+const REF_CHECK_LIMIT = 200
+const MUTATING_ACTIONS = new Set(['editar', 'cancelar', 'desfazer'])
+
+function memoryRefIds(m: TurnMemoryRow): string[] {
+  const ids = [...(m.entry_refs ?? [])]
+  const beforeId = String(m.before_state?.id ?? '')
+  if (beforeId) ids.push(beforeId)
+  return ids
+}
+
+/**
+ * Confere contra o banco a situação dos lançamentos que a memória aponta.
+ * Só FATO: existência, status e trilha de exclusão, sempre dentro dos espaços
+ * da pessoa (`orgIds`) — linha de outro espaço fica como `unknown`, sem
+ * revelar que existe. Falha de leitura devolve a memória intacta (sem
+ * `ref_status`), nunca um veredito inventado.
+ */
+export async function reconcileTurnMemory(args: {
+  supabase: any
+  memories: TurnMemoryRow[]
+  orgIds: string[]
+}): Promise<TurnMemoryRow[]> {
+  const memories = args.memories ?? []
+  const ids = Array.from(new Set(memories.flatMap(memoryRefIds))).slice(0, REF_CHECK_LIMIT)
+  if (ids.length === 0 || !args.supabase || args.orgIds.length === 0) return memories
+  try {
+    const read = (table: string) => args.supabase
+      .from(table)
+      .select('id, status, organization_id')
+      .in('id', ids)
+      .in('organization_id', args.orgIds)
+    const [pagar, receber] = await Promise.all([read('contas_pagar'), read('contas_receber')])
+    if (pagar?.error || receber?.error) {
+      console.warn('[turn_memory_reconcile_failed]', String(pagar?.error?.message ?? receber?.error?.message ?? ''))
+      return memories
+    }
+    const status = new Map<string, TurnMemoryRefStatus>()
+    for (const row of [...(pagar?.data ?? []), ...(receber?.data ?? [])]) {
+      status.set(String(row.id), String(row.status ?? '') === 'cancelado' ? 'cancelled' : 'live')
+    }
+    const missing = ids.filter((id) => !status.has(id))
+    if (missing.length) {
+      const trail = await args.supabase
+        .from('deletion_audit_log')
+        .select('record_id')
+        .in('record_id', missing)
+        .in('organization_id', args.orgIds)
+      if (trail?.error) {
+        console.warn('[turn_memory_reconcile_failed]', String(trail.error.message ?? ''))
+        return memories
+      }
+      const logged = new Set((trail?.data ?? []).map((r: any) => String(r.record_id)))
+      for (const id of missing) status.set(id, logged.has(id) ? 'deleted' : 'unknown')
+    }
+    return memories.map((m) => {
+      const refs = memoryRefIds(m).filter((id) => status.has(id))
+      if (refs.length === 0) return m
+      return { ...m, ref_status: Object.fromEntries(refs.map((id) => [id, status.get(id)!])) }
+    })
+  } catch (e) {
+    console.warn('[turn_memory_reconcile_failed]', String((e as Error)?.message ?? e))
+    return memories
+  }
+}
+
+/** Todos os alvos conferidos desta memória estão indisponíveis para alteração. */
+function memoryTargetUnavailable(m: TurnMemoryRow): boolean {
+  if (!m.ref_status) return false
+  const states = Object.values(m.ref_status)
+  return states.length > 0 && states.every((s) => s !== 'live')
+}
+
+/** Linha factual de disponibilidade dos lançamentos desta memória. */
+function describeAvailability(m: TurnMemoryRow, indexById?: Map<string, number>): string | null {
+  if (!m.ref_status) return null
+  const editable = new Set<number>()
+  let outside = 0, removed = 0, unknown = 0
+  for (const [id, state] of Object.entries(m.ref_status)) {
+    if (state === 'live') {
+      const index = indexById?.get(id)
+      if (index) editable.add(index)
+      else outside++
+    } else if (state === 'unknown') unknown++
+    else removed++
+  }
+  const parts: string[] = []
+  if (editable.size) {
+    const list = Array.from(editable).sort((a, b) => a - b)
+    parts.push(`alvo editável ${list.slice(0, 12).map((i) => `#${i}`).join(', ')}${list.length > 12 ? '…' : ''}`)
+  }
+  if (outside) parts.push(`${outside > 1 ? `${outside} ` : ''}fora da lista editável atual`)
+  if (removed) parts.push(`${removed > 1 ? `${removed} removidos` : 'removido'} — não editável`)
+  if (unknown) parts.push(`${unknown > 1 ? `${unknown} com ` : ''}situação não confirmada — não editável`)
+  return parts.length ? `  lançamento: ${parts.join(' · ')}` : null
 }
 
 /** Colunas do lançamento que importam para "antes e depois". */
@@ -179,7 +288,14 @@ function describeSnapshot(state: Record<string, unknown> | null): string {
  * modelo entender "volta como estava", "muda de novo" ou "na verdade era o
  * outro" sem que o código precise adivinhar nada.
  */
-export function renderTurnMemoryBlock(memories: TurnMemoryRow[]): string {
+export function renderTurnMemoryBlock(
+  memories: TurnMemoryRow[],
+  recentEntries?: Array<{ index: number; id: string; row_ids?: string[] }>,
+): string {
+  const indexById = new Map<string, number>()
+  for (const entry of recentEntries ?? []) {
+    for (const id of [entry.id, ...(entry.row_ids ?? [])]) if (id) indexById.set(String(id), entry.index)
+  }
   const usable = memories.filter((m) => m.transcript || m.raw_text || m.before_state)
   if (usable.length === 0) return ''
 
@@ -188,7 +304,13 @@ export function renderTurnMemoryBlock(memories: TurnMemoryRow[]): string {
     const when = m.created_at ? new Date(m.created_at).toISOString().slice(11, 16) : '—'
     const said = String(m.transcript ?? m.raw_text ?? '').replace(/\s+/g, ' ').trim().slice(0, 400)
     lines.push(`- [${when} UTC · ${m.source}] disse: "${said || '(sem texto)'}"`)
-    if (m.action) lines.push(`  ação: ${m.action}${m.stop_reason ? ` (parou em: ${m.stop_reason})` : ''}`)
+    // Ação de alteração que não tocou em nenhum lançamento é dita como tal:
+    // "ação: editar" sozinho fazia o turno seguinte repetir a edição frustrada.
+    const untouched = MUTATING_ACTIONS.has(String(m.action ?? ''))
+      && (m.entry_refs ?? []).length === 0 && !m.before_state && !m.after_state
+    if (m.action) lines.push(`  ação: ${m.action}${m.stop_reason ? ` (parou em: ${m.stop_reason})` : ''}${untouched ? ' — nada foi alterado' : ''}`)
+    const availability = describeAvailability(m, indexById)
+    if (availability) lines.push(availability)
     if (m.before_state || m.after_state) {
       lines.push(`  antes: ${describeSnapshot(m.before_state)}`)
       lines.push(`  depois: ${describeSnapshot(m.after_state)}${m.undone_at ? ' (já desfeito)' : ''}`)
@@ -200,6 +322,7 @@ export function renderTurnMemoryBlock(memories: TurnMemoryRow[]): string {
     ...lines,
     '</MEMORIA_DO_TURNO>',
     'Esta é a conversa real, não um resumo. Use-a para entender correções curtas ("é em 5x", "na verdade foi no Nubank", "muda de novo") e para saber a qual lançamento elas se referem.',
+    'Linha "lançamento:" é a situação conferida agora. "não editável" e "fora da lista editável atual" não são alvo: nunca edite, cancele ou dê baixa em OUTRO lançamento no lugar dele.',
     'Pedido de reverter ("desfaz", "volta como estava", "não era isso, deixa como tava") é action "desfazer" — o sistema restaura o estado "antes" registrado aqui. Nunca trate desfazer como lançamento novo.',
   ].join('\n')
 }
@@ -215,6 +338,8 @@ export function findUndoCandidate(
   for (const m of memories) {
     if (m.undone_at) continue
     if (!m.before_state) continue
+    // Lançamento removido ou de situação não confirmada não se restaura.
+    if (memoryTargetUnavailable(m)) continue
     if (entryId && !m.entry_refs.includes(entryId) && String(m.before_state.id ?? '') !== entryId) continue
     return m
   }

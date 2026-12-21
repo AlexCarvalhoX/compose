@@ -18,7 +18,8 @@
  */
 
 import { readState, writeState, writePendingQuestion } from '../../_shared/whatsappInterceptor.ts'
-import { resolveCardDueDate } from '../../_shared/cardDueDate.ts'
+import { planCardLink, type CardLinkPlanRow } from '../../_shared/cardLinkPatch.ts'
+import { fetchAllRows } from '../../_shared/fetchAllRows.ts'
 import { sanitizeQuoteForDisplay } from '../../_shared/whatsapp/quoteDisplay.ts'
 
 /** Prefixo do option_id. Estável: é o que a IA copia do <MENU_PENDENTE>. */
@@ -283,7 +284,7 @@ export async function applyCardChoice(args: {
 }): Promise<
   | { ok: true; outcome: 'linked'; card_name: string; description: string | null; rows: number; entries: number }
   | { ok: true; outcome: 'declined'; description: string | null }
-  | { ok: false; reason: 'expired' | 'unknown_option' | 'card_missing' | 'target_gone' | 'update_failed' }
+  | { ok: false; reason: 'expired' | 'unknown_option' | 'card_missing' | 'target_gone' | 'update_failed' | 'invoice_paid' }
 > {
   const slot = await loadCardChoiceSlot(args.supabase, args.phone)
   if (!slot) return { ok: false, reason: 'expired' }
@@ -319,68 +320,58 @@ export async function applyCardChoice(args: {
   ].filter((t) => t.table === 'contas_pagar')
   if (targets.length === 0) return { ok: false, reason: 'update_failed' }
 
-  let updated = 0
-  let linkedEntries = 0
-  let seenAny = false
+  const cols = 'id, user_id, data_compra, data_vencimento, recurrence_group_id, parcela_atual, total_parcelas, credit_card_id, status, billing_month, updated_at'
+  const anchors: Array<CardLinkPlanRow & { user_id: string; updated_at: string }> = []
+  const siblings: CardLinkPlanRow[] = []
   for (const target of targets) {
-    const { data: anchor } = await args.supabase
-      .from('contas_pagar')
-      .select('id, data_compra, data_vencimento, recurrence_group_id')
-      .eq('id', target.id)
-      .eq('organization_id', args.organizationId)
-      .maybeSingle()
-    // Alvo apagado/cancelado: segue o lote — os demais alvos ainda valem.
-    if (!anchor) {
-      console.info('[card_choice_target_gone]', JSON.stringify({ id: target.id }))
-      continue
-    }
-    seenAny = true
-
-    let series: Array<{ id: string; data_compra: string | null; data_vencimento: string | null }> = [anchor]
+    const { data: anchor, error } = await args.supabase.from('contas_pagar')
+      .select(cols).eq('id', target.id).eq('organization_id', args.organizationId).neq('status', 'cancelado').maybeSingle()
+    if (error) return { ok: false, reason: 'update_failed' }
+    if (!anchor) { console.info('[card_choice_target_gone]', JSON.stringify({ id: target.id })); continue }
+    anchors.push(anchor)
     if (anchor.recurrence_group_id) {
-      const { data: rows } = await args.supabase
-        .from('contas_pagar')
-        .select('id, data_compra, data_vencimento')
-        .eq('organization_id', args.organizationId)
-        .eq('recurrence_group_id', anchor.recurrence_group_id)
-      if (Array.isArray(rows) && rows.length) series = rows
+      const { data: rows, error: seriesError } = await fetchAllRows<CardLinkPlanRow>(() => args.supabase.from('contas_pagar')
+        .select(cols).eq('organization_id', args.organizationId).eq('recurrence_group_id', anchor.recurrence_group_id)
+        .neq('status', 'cancelado').order('id', { ascending: true }))
+      if (seriesError) return { ok: false, reason: 'update_failed' }
+      siblings.push(...(rows ?? []))
     }
-
-    let targetUpdated = 0
-    for (const row of series) {
-      const purchaseDate = String(row.data_compra ?? row.data_vencimento ?? '').slice(0, 10)
-      if (!purchaseDate) continue
-      const resolved = resolveCardDueDate({
-        purchaseDate,
-        closingDay: card.closing_day,
-        dueDay: card.due_day,
-      })
-      const { data: affected, error } = await args.supabase
-        .from('contas_pagar')
-        .update({
-          credit_card_id: card.id,
-          billing_month: resolved.billing_month,
-          data_vencimento: resolved.data_vencimento,
-        })
-        .eq('id', row.id)
-        .eq('organization_id', args.organizationId)
-        .select('id')
-      if (error) {
-        console.warn('[card_choice_update_failed]', JSON.stringify({ id: row.id, error: error.message }))
-        continue
-      }
-      targetUpdated += Array.isArray(affected) ? affected.length : 0
-    }
-    if (targetUpdated > 0) linkedEntries += 1
-    updated += targetUpdated
   }
-
-  // NENHUM alvo existe mais: a pergunta morreu junto (12/08/2026, c8be15a1).
-  if (!seenAny) {
+  if (!anchors.length) {
     await clearCardChoiceSlot(args.supabase, args.phone, args.organizationId)
     return { ok: false, reason: 'target_gone' }
   }
-  if (updated === 0) return { ok: false, reason: 'update_failed' }
+  const draft = planCardLink({ anchors, siblings, card })
+  const moving = new Set([...anchors, ...siblings].map((row) => row.id))
+  const paidMonths = new Set<string>()
+  if (draft.months.length) {
+    const { data: paidRows, error } = await fetchAllRows<{ id: string; billing_month: string }>(() => args.supabase.from('contas_pagar')
+      .select('id, billing_month').eq('organization_id', args.organizationId).eq('credit_card_id', card.id)
+      .in('billing_month', draft.months).eq('status', 'pago').order('id', { ascending: true }))
+    if (error) return { ok: false, reason: 'update_failed' }
+    for (const row of paidRows ?? []) if (!moving.has(row.id)) paidMonths.add(row.billing_month)
+  }
+  const planned = paidMonths.size ? planCardLink({ anchors, siblings, card, paidMonths }) : draft
+  // Não liga metade do lote quando uma fatura de destino já está paga.
+  if (planned.skipped.size) return { ok: false, reason: 'invoice_paid' }
+  const entries = new Map<string, Record<string, unknown>>()
+  for (const anchor of anchors) {
+    const changes = planned.anchors.get(anchor.id)
+    if (changes) entries.set(anchor.id, { operation: 'update', target_id: anchor.id, target_table: 'contas_pagar', expected_updated_at: anchor.updated_at, changes })
+  }
+  for (const sibling of planned.siblings) if (!entries.has(sibling.id)) {
+    entries.set(sibling.id, { operation: 'update', target_id: sibling.id, target_table: 'contas_pagar', expected_updated_at: null, changes: sibling.changes })
+  }
+  if (!entries.size) return { ok: false, reason: 'update_failed' }
+  const { data, error } = await args.supabase.rpc('commit_whatsapp_financial_turn', {
+    p_organization_id: args.organizationId, p_user_id: anchors[0].user_id, p_entries: [...entries.values()],
+  })
+  if (error || Number(data?.persisted_rows) !== entries.size) {
+    console.warn('[card_choice_update_failed]', JSON.stringify({ error: error?.message ?? 'affected_rows_mismatch' }))
+    return { ok: false, reason: 'update_failed' }
+  }
+  const updated = entries.size
+  const linkedEntries = planned.anchors.size
   await clearCardChoiceSlot(args.supabase, args.phone, args.organizationId)
   return {
     ok: true,

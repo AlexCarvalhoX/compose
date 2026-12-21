@@ -19,6 +19,35 @@ function json(body: unknown, status = 200) {
   });
 }
 
+/**
+ * Exclusão que falha nunca fica só no registro: avisa o administrador (push e
+ * e-mail pelo caminho de `admin_notifications`). Em 17/12/2026 um cliente
+ * tentou sair 5 vezes, todas falharam e ninguém soube. Sem dado pessoal no
+ * texto. Devolve se o aviso foi gravado, para a tela só dizer o que é verdade.
+ */
+// deno-lint-ignore no-explicit-any
+async function alertDeletionFailed(admin: any, userId: string, reason: string): Promise<boolean> {
+  try {
+    const { error } = await admin.rpc("emit_admin_notification", {
+      _event_type: "account_delete_failed",
+      _entity_id: userId,
+      _title: "Exclusão de conta falhou",
+      _body: "Uma pessoa tentou excluir a conta e a exclusão não concluiu. Ela continua com a conta ativa.",
+      _route: "/admin/observabilidade",
+      _priority: "high",
+      _payload: { reason: String(reason).slice(0, 300) },
+    });
+    if (error) {
+      console.error("[delete-my-account] admin alert failed", { error: error.message });
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error("[delete-my-account] admin alert threw", String((e as Error)?.message ?? e));
+    return false;
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -76,15 +105,17 @@ Deno.serve(async (req) => {
         userId,
         error: rpcErr.message,
       });
-      return json({ ok: false, error: "delete_failed", details: rpcErr.message }, 200);
+      const teamNotified = await alertDeletionFailed(admin, userId, rpcErr.message);
+      return json({ ok: false, error: "delete_failed", details: rpcErr.message, team_notified: teamNotified }, 200);
     }
 
     // 4. Never report success without proof: confirm the user is really gone.
     const { data: stillThere } = await admin.auth.admin.getUserById(userId);
     if (purged !== true || stillThere?.user) {
       console.error("[delete-my-account] user still present after purge", { userId });
+      const teamNotified = await alertDeletionFailed(admin, userId, "user_still_exists");
       return json(
-        { ok: false, error: "delete_incomplete", details: "user_still_exists" },
+        { ok: false, error: "delete_incomplete", details: "user_still_exists", team_notified: teamNotified },
         200,
       );
     }
@@ -94,7 +125,7 @@ Deno.serve(async (req) => {
   } catch (e) {
     console.error("[delete-my-account] unexpected", e);
     return json(
-      { ok: false, error: "unexpected", details: String(e?.message ?? e) },
+      { ok: false, error: "unexpected", details: String(e instanceof Error ? e.message : e) },
       200,
     );
   }

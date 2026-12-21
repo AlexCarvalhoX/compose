@@ -131,13 +131,6 @@ export const LIFECYCLE_MATRIX: Record<MomentType, ChannelSpec[]> = {
     { channel: 'whatsapp', delay_minutes: 5, respect_sibling_success: true },
   ],
 
-  // first_register_celebration: disparado inline no próprio recibo do
-  // process-whatsapp. NÃO orquestramos canal — entra na matriz só pra
-  // satisfazer invariantes. delay 0, canal único.
-  first_register_celebration: [
-    { channel: 'whatsapp', delay_minutes: 0 },
-  ],
-
   // discover_dreams_d3: usuário ativo (≥3 lançamentos), convite caloroso.
   // In-app + WA com 5min entre eles, mesmo padrão de momentos importantes.
   discover_dreams_d3: [

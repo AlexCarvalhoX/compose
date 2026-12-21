@@ -544,44 +544,6 @@ function renderTourD1(payload: any, facts: MemoryFactsMap): RenderedMessage {
   }
 }
 
-// Próximo passo = o jeito de anotar que a pessoa AINDA não usou (nunca repetir o que ela acabou de fazer).
-export function firstRegisterNextStep(n: string | null | undefined, source: string | null | undefined): string[] {
-  const who = n ? `${n}, ` : ''
-  if (source === 'image') return [
-    `${who}seu registro pela foto está aqui. 🧡 Quando quiser experimentar outro jeito, pode me contar um gasto por *áudio*.`,
-  ]
-  if (source === 'audio') return [
-    `${who}seu registro pelo áudio está aqui. 🧡 Na próxima compra com cupom, você também pode me mandar uma *foto*.`,
-  ]
-  return [
-    `${who}seu registro está aqui. 🧡 Se quiser anotar sem digitar, pode me contar um gasto por *áudio*, do seu jeito.`,
-  ]
-}
-
-function renderFirstRegisterCelebration(payload: any, facts: MemoryFactsMap): RenderedMessage {
-  // Usado INLINE no recibo do process-whatsapp (não é mensagem solta).
-  // O orchestrator só registra o dispatch_log pra dedup; o texto vai colado
-  // no recibo. Mantemos um whatsapp_text completo por consistência da API.
-  const n = pickName(facts, payload)
-  const text = [
-    Number(payload?.first_amount) > 0
-      ? `Anotado: ${fmtBRL(payload.first_amount)}${payload?.first_category ? ` em ${cat(payload.first_category)}` : ''} 👌`
-      : 'Seu primeiro gasto está anotado 👌',
-    '',
-    ...firstRegisterNextStep(n, payload?.first_source),
-  ].join('\n')
-
-  return {
-    whatsapp_text: text,
-    inapp_payload: {
-      variant: 'welcome',
-      title: 'Seu primeiro lançamento ✨',
-      subtitle: 'Seu primeiro registro está no painel.',
-      stats: [],
-    },
-  }
-}
-
 function renderDiscoverDreamsD3(payload: any, facts: MemoryFactsMap): RenderedMessage {
   const n = pickName(facts, payload)
   const count = Math.max(0, Number(payload?.entries_count ?? 0) || 0)
@@ -1251,8 +1213,6 @@ export function renderMoment(
       return renderWelcomeD0(payload, facts)
     case 'tour_d1':
       return renderTourD1(payload, facts)
-    case 'first_register_celebration':
-      return renderFirstRegisterCelebration(payload, facts)
     case 'discover_dreams_d3':
       return renderDiscoverDreamsD3(payload, facts)
     case 'onboarding_d2_value_tip':

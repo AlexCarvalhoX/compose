@@ -54,11 +54,13 @@ export function pickDiscoverTip(args: {
   if (items.length >= 3) {
     return { kind: 'batch', text: '💡 Quer o total do que falta pagar? Me pergunta _quanto tenho pra pagar esse mês?_' }
   }
-  if (items.some((i) => i.type === 'income')) {
-    return { kind: 'income', text: '💡 Recebimento também conta: me manda _recebi 500 do cliente_ que eu anoto como receita.' }
-  }
   if (args.source === 'text' && (args.textEntriesCount ?? 0) >= 5) {
     return { kind: 'photo', text: '💡 Também leio foto de cupom e áudio. Manda do jeito que for mais fácil.' }
+  }
+  // Ensina receita a quem só lançou gasto. Antes a condição estava invertida:
+  // a dica saía justamente no recibo de quem acabava de lançar uma receita.
+  if (items.length > 0 && items.every((i) => i.type !== 'income')) {
+    return { kind: 'income', text: '💡 Recebimento também conta: me manda _recebi 500 do cliente_ que eu anoto como receita.' }
   }
   return null
 }

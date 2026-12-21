@@ -5,8 +5,8 @@ import { ACCOUNT_EXIT_CAPABILITIES, AMOUNT_QUOTE_CONTRACT, SUBCATEGORY_STATE_CON
 
 // A regra completa de direção (DIRECTION_CONTRACT) vive UMA vez no system
 // prompt; repeti-la em cada campo custava ~600 tokens por turno.
-const DIRECTION_REF = 'Siga a REGRA DE DIREÇÃO do sistema: income só com verbo de entrada literal da pessoa; sem ele, expense.'
-const DIRECTION_QUOTE_REF = 'Recorte literal do verbo de entrada que prova income (REGRA DE DIREÇÃO). Vazio quando expense.'
+const DIRECTION_REF = 'Siga a REGRA DE DIREÇÃO do sistema: income só com menção literal de entrada dita pela pessoa; sem ela, expense.'
+const DIRECTION_QUOTE_REF = 'Recorte literal da fala que menciona a entrada e prova income (REGRA DE DIREÇÃO); nunca palavra que a pessoa não disse. Vazio quando expense.'
 
 
 export const TURN_TOOL_ACTIONS = {
@@ -549,8 +549,12 @@ export function buildTurnActionTools(
     // Move I.39 + I.50: desfazer só existe quando há alteração reversível na
     // memória do turno e fica no FIM da lista para não deslocar o prefixo das
     // demais ferramentas entre turnos consecutivos do mesmo usuário.
+    // Move I.67 (17/12/2026, trace 85b849f1): com `source_readings`, esta 11ª
+    // ferramenta fazia o provedor recusar o pedido INTEIRO (400) em qualquer
+    // mensagem enviada logo depois de uma alteração. Desfazer usa só alvos e
+    // memória do turno; a fala fica em `reasoning_quote`.
     ...(!envelope || findUndoCandidate(envelope.turn_memory ?? []) ? [tool('undo_change', 'Desfaz a última alteração registrada na memória do turno.', {
-      ...common, targets: { type: 'array', items: { type: 'number', minimum: 1 } },
+      confidence, reasoning_quote: quote, targets: { type: 'array', items: { type: 'number', minimum: 1 } },
     }, ['confidence'])] : []),
   ]
 }

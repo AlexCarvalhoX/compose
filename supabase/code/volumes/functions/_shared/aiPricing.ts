@@ -13,7 +13,7 @@
  */
 
 /** Versão da tabela — bump SEMPRE que um preço mudar. Vai pro banco. */
-export const PRICE_VERSION = '2026-12-03'
+export const PRICE_VERSION = '2026-12-21'
 
 export type ModelPrice = {
   /** USD por 1M tokens de entrada "fresca". */
@@ -31,6 +31,14 @@ export const MODEL_PRICING: Record<string, ModelPrice> = {
   'google/gemini-3-flash-preview': { in: 0.4, out: 3.0, cached: 0.1 },
   'google/gemini-3.1-flash-lite': { in: 0.25, out: 1.5, cached: 0.025 },
   'google/gemini-3.1-pro-preview': { in: 3.5, out: 14.0, cached: 0.875 },
+  // Tarifas oficiais Google Gemini Developer API (ai.google.dev) — dez/2026.
+  'google/gemini-3.5-flash-lite': { in: 0.3, out: 2.5, cached: 0.03 },
+  'google/gemini-flash-lite-latest': { in: 0.3, out: 2.5, cached: 0.03 },
+  'google/gemini-3.5-flash': { in: 0.75, out: 3.75, cached: 0.075 },
+  'google/gemini-3.6-flash': { in: 0.75, out: 3.75, cached: 0.075 },
+  'google/gemini-3.8-flash': { in: 0.75, out: 3.75, cached: 0.075 },
+  'google/gemini-flash-latest': { in: 0.75, out: 3.75, cached: 0.075 },
+  'google/gemini-pro-latest': { in: 3.5, out: 14.0, cached: 0.875 },
   'openai/gpt-5-nano': { in: 0.4, out: 1.6, cached: 0.1 },
   'openai/gpt-5.4-nano': { in: 0.14, out: 0.56, cached: 0.035 },
   'openai/gpt-5-mini': { in: 1.5, out: 6.0, cached: 0.375 },

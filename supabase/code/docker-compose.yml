@@ -451,6 +451,8 @@ services:
 
       # IA (Gemini direto + OpenAI STT opcional)
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL_PRIMARY: ${GEMINI_MODEL_PRIMARY:-}
+      GEMINI_MODEL_LITE: ${GEMINI_MODEL_LITE:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
 
       # E-mail transacional & hooks (Brevo)

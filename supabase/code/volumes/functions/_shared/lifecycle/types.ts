@@ -22,7 +22,6 @@ export type MomentType =
   // ─── Régua de boas-vindas e ativação (primeiros 14 dias) ─────────────────
   | 'welcome_d0'                  // Imediatamente após cadastro
   | 'tour_d1'                     // +24h, ainda sem 1º lançamento
-  | 'first_register_celebration'  // 1º lançamento de quem tem <7d de cadastro (inline no recibo)
   | 'discover_dreams_d3'          // +4 dias, ≥1 lançamento, 0 metas (nome histórico mantido)
   | 'onboarding_d2_value_tip'     // +2 dias, ainda sem foto/áudio: mostra que dá pra mandar
   | 'onboarding_d7_summary'       // +7 dias, ≥3 lançamentos: primeiro raio-x com números reais
@@ -123,7 +122,6 @@ export const MOMENT_TO_PREFERENCE: Record<MomentType, keyof LifecyclePreferences
   // Régua de boas-vindas (todos sob o mesmo toggle)
   welcome_d0: 'enable_onboarding',
   tour_d1: 'enable_onboarding',
-  first_register_celebration: 'enable_onboarding',
   discover_dreams_d3: 'enable_onboarding',
   onboarding_d2_value_tip: 'enable_onboarding',
   onboarding_d7_summary: 'enable_onboarding',

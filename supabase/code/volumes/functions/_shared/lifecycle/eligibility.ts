@@ -32,7 +32,6 @@ export const MOMENT_CATEGORY: Record<string, MessageCategory> = {
   streak_30d: 'affective',
   onboarding_d7_summary: 'affective',
   streak_90d: 'affective',
-  first_register_celebration: 'affective',
   farewell_immediate: 'affective',
   // Reencontro de 30 dias tem duas versões (plano ativo e Gratuito)
   reunion_30d: 'affective',

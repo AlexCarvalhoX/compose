@@ -26,6 +26,8 @@ import {
 } from '../_shared/lifecycle/types.ts'
 import { getOrgCategories } from '../_shared/categories.ts'
 import { giftEffectConfirmed } from '../_shared/lifecycle/giftConfirmation.ts'
+import { aiConsentWelcomeNotice, CONSENT_NOTICE_VERSION } from '../_shared/whatsapp/consentNotice.ts'
+import { markConsentAsked } from '../_shared/whatsapp/consentReply.ts'
 import { renderMoment } from '../_shared/lifecycle/templates.ts'
 import { humanizeTaxonomyLabel } from '../_shared/whatsapp/textPolish.ts'
 import { loadUserEntries, brtDayKey, lastEntryAt, lastEntryFacts, streakDays, summarize, weekOverAverage } from '../_shared/lifecycle/activity.ts'
@@ -400,6 +402,12 @@ function firstNameOf(fullName: unknown): string | null {
   return String(fullName ?? '').trim().split(/\s+/)[0] || null
 }
 
+/** Mensagens que convidam a mandar gasto pelo WhatsApp (precisam da decisão de IA). */
+const WRITE_INVITE_MOMENTS = new Set<string>([
+  'welcome_d0', 'tour_d1', 'onboarding_d2_value_tip', 'bill_due_invite',
+  'inactivity_d3', 'inactivity_d7', 'inactivity_d14',
+])
+
 async function loadFirstName(supabase: any, userId: string | null | undefined): Promise<string | null> {
   if (!userId) return null
   const { data } = await supabase.from('profiles').select('full_name').eq('user_id', userId).maybeSingle()
@@ -625,6 +633,24 @@ async function dispatchChildEventCore(supabase: any, event: any): Promise<{ stat
       return { status: 'skipped_dedupe', reason: 'no_template_for_moment' }
     }
 
+    // Quem ainda não decidiu sobre a IA não é convidado a escrever (caso
+    // Rental, 14/12/2026): as boas-vindas pedem o "sim" ali mesmo e as demais
+    // mensagens que convidam a mandar gasto esperam a decisão.
+    let consentAskVersion: string | null = null
+    if (WRITE_INVITE_MOMENTS.has(moment)) {
+      const { data: consentProfile, error: consentErr } = await supabase
+        .from('profiles').select('ai_consent_at, ai_consent_declined_at, phone_verified_at').eq('user_id', userId).maybeSingle()
+      const undecided = !consentErr && !!consentProfile && !consentProfile.ai_consent_at && !consentProfile.ai_consent_declined_at
+      // "Responda *1*" só para número confirmado: o banco recusa o aceite dos demais.
+      if (undecided && moment === 'welcome_d0' && consentProfile.phone_verified_at) {
+        rendered.whatsapp_text = aiConsentWelcomeNotice(renderPayload.first_name)
+        consentAskVersion = CONSENT_NOTICE_VERSION.welcome
+      } else if (undecided) {
+        await logDispatchDecision(supabase, ctx, { gate: 'matrix', decision: 'skipped_dedupe', reason: 'ai_consent_pending' })
+        return { status: 'skipped_dedupe', reason: 'ai_consent_pending' }
+      }
+    }
+
     const target = await getInstanceForUser(supabase, userId)
     if (!target) {
       await logDispatchDecision(supabase, ctx, {
@@ -673,6 +699,7 @@ async function dispatchChildEventCore(supabase: any, event: any): Promise<{ stat
       })
       return { status: 'failed', reason: 'whatsapp_send_failed' }
     }
+    if (consentAskVersion) await markConsentAsked(supabase, userId, consentAskVersion)
 
     // Mensagem 2 em sequência (ex.: convite pronto para encaminhar em referral_nudge)
     if (rendered.whatsapp_followup_text) {
@@ -888,7 +915,6 @@ export const MOMENT_TO_PUSH_CATEGORY: Record<MomentType, 'lifecycle' | 'billing'
   streak_90d: 'lifecycle',
   welcome_d0: 'lifecycle',
   tour_d1: 'lifecycle',
-  first_register_celebration: 'lifecycle',
   discover_dreams_d3: 'lifecycle',
   onboarding_d2_value_tip: 'lifecycle',
   onboarding_d7_summary: 'lifecycle',
@@ -1119,16 +1145,16 @@ async function jobMicroWins(supabase: any): Promise<Record<string, number>> {
 // encaixam em 1 dos 5 momentos cron-driven e enfileira o pai 'orchestrated'
 // (idempotência via UNIQUE em user_id+moment_type+period_key+channel).
 //
-// O 6º momento (welcome_d0) NÃO entra aqui — vai pelo endpoint event=signup
-// pra disparar imediatamente após o cadastro. O 7º (first_register_celebration)
-// também não — é inline no recibo do process-whatsapp.
+// O welcome_d0 NÃO entra aqui — vai pelo endpoint event=signup pra disparar
+// imediatamente após o cadastro. A antiga first_register_celebration foi
+// aposentada: confirmação de dinheiro pertence ao recibo do turno que gravou,
+// nunca a uma varredura posterior de lançamentos.
 // ──────────────────────────────────────────────────────────────────────────
 async function jobOnboarding(supabase: any): Promise<Record<string, number>> {
   const stats = {
     candidates_scanned: 0,
     signup_no_org: 0,
     tour_d1: 0,
-    first_register_celebration: 0,
     discover_dreams_d3: 0,
     onboarding_d2_value_tip: 0,
     onboarding_d7_summary: 0,
@@ -1276,16 +1302,6 @@ async function jobOnboarding(supabase: any): Promise<Record<string, number>> {
       if (!entries) continue // erro de leitura: não decide nada (I.26)
       const count = entries.length
 
-      if (count >= 1) {
-        const first = entries.filter((e) => e.kind === 'expense').sort((a, b) => a.created_at.localeCompare(b.created_at))[0]
-        // Como a pessoa anotou (texto, foto, áudio) — a mensagem sugere o jeito que ela ainda não usou.
-        const { data: art } = await supabase.from('whatsapp_turn_artifacts').select('source')
-          .eq('user_id', userId).order('created_at', { ascending: false }).limit(1)
-        await enqueue(userId, orgId, 'first_register_celebration', `first-${anchor}`, {
-          entries_count: count, first_amount: first?.amount ?? null, first_category: first?.category ?? null,
-          first_source: art?.[0]?.source ?? null,
-        })
-      }
       // C: já lançou, sem nenhuma conta com vencimento — convite único (D+2 em diante).
       if (count >= 1 && ageDays >= 2) {
         const { count: billCount, error: bErr } = await supabase
