@@ -1061,6 +1061,47 @@ export function isWorkspaceQuoteAnchored(
   return haystack.includes(normText(quote))
 }
 
+export type CardWorkspaceReconciliation =
+  | { kind: 'ok' }
+  | { kind: 'clear_overlap' }
+  | { kind: 'conflict'; question: string }
+
+/**
+ * Reconciliação factual cartão × espaço (Frente 2):
+ * - Sem conflito entre `card.workspace_id` e `item.workspace_id` → `ok`.
+ * - `workspace_quote` ausente ou integralmente contido em `card_quote` (ex.: "empresa"
+ *   dentro de "cartão Sicoob empresa") → `clear_overlap` (limpa `workspace_id` para
+ *   seguir o espaço dono do cartão, conforme WORKSPACE_QUOTE_CONTRACT).
+ * - `workspace_quote` aparece separadamente fora de `card_quote` (ex.: "One Dracma" +
+ *   "cartão Sicoob") → `conflict` com pergunta factual única.
+ */
+export function reconcileCardWorkspaceConflict(
+  item: { description?: string; workspace_id?: string; workspace_quote?: string; card_id?: string; card_quote?: string },
+  envelope: ContextEnvelope | null | undefined,
+  rawMessage: string,
+  provenReading = '',
+): CardWorkspaceReconciliation {
+  if (!item.workspace_id || !item.card_id || !envelope?.cards?.length) return { kind: 'ok' }
+  const chosenCard = envelope.cards.find((c) => String(c.id) === String(item.card_id))
+  if (!chosenCard?.workspace_id || chosenCard.workspace_id === item.workspace_id) return { kind: 'ok' }
+
+  const wsQ = normText(String(item.workspace_quote ?? '').trim())
+  const cardQ = normText(String(item.card_quote ?? '').trim())
+  const haystack = normText(`${rawMessage ?? ''}\n${provenReading ?? ''}`)
+  const outsideCard = cardQ && haystack.includes(cardQ) ? haystack.replace(cardQ, ' ') : haystack
+  const separateWorkspaceMention = !!wsQ && outsideCard.includes(wsQ)
+
+  if (!separateWorkspaceMention) return { kind: 'clear_overlap' }
+
+  const cardWsName = envelope.workspaces?.find((w) => w.id === chosenCard.workspace_id)?.name ?? chosenCard.workspace_id
+  const targetWsName = envelope.workspaces?.find((w) => w.id === item.workspace_id)?.name ?? item.workspace_id
+  const label = String(item.description ?? '').trim() || 'esse lançamento'
+  return {
+    kind: 'conflict',
+    question: `O cartão *${chosenCard.name}* está no espaço *${cardWsName}*, não em *${targetWsName}*. Quer registrar *${label}* em *${targetWsName}* (sem cartão) ou em *${cardWsName}* no *${chosenCard.name}*?`,
+  }
+}
+
 
 
 /**
@@ -2237,6 +2278,7 @@ function validateTurnPlanInternal(
 
   const items: TurnItem[] = []
   let droppedNotAnchored = 0
+  let cardWorkspaceConflictQuestion: string | undefined
   // Motivo de cada descarte, para o rastro do turno (antes só `console.warn`).
   const discards: Array<{ reason: string; description?: string; amount?: number; quote?: string }> = []
   const noteDiscard = (reason: string, item: { description?: string; amount?: number; amount_quote?: string }) => {
@@ -2791,14 +2833,26 @@ function validateTurnPlanInternal(
         quote: item.workspace_quote ?? null,
       }))
     }
-    // Sonda de cartão × espaço (04/12/2026) — observa conflito sem reject() (Regra 9).
+    // Reconciliação factual cartão × espaço (Frente 2) — nunca cria reject().
     if (item.workspace_id && item.card_id && envelope?.cards?.length) {
-      const chosenCard = envelope.cards.find((c) => String(c.id) === String(item.card_id))
-      if (chosenCard?.workspace_id && chosenCard.workspace_id !== item.workspace_id) {
+      const cw = reconcileCardWorkspaceConflict(item, envelope, rawMessage, provenReading)
+      if (cw.kind === 'clear_overlap') {
+        console.info('[card_workspace_overlap_cleared]', JSON.stringify({
+          description: item.description,
+          card_id: item.card_id,
+          dropped_workspace_id: item.workspace_id,
+          workspace_quote: item.workspace_quote ?? null,
+          card_quote: item.card_quote ?? null,
+        }))
+        delete item.workspace_id
+        delete item.workspace_quote
+      } else if (cw.kind === 'conflict') {
+        const chosenCard = envelope.cards.find((c) => String(c.id) === String(item.card_id))
+        if (!cardWorkspaceConflictQuestion) cardWorkspaceConflictQuestion = cw.question
         console.warn('[card_workspace_mismatch]', JSON.stringify({
           description: item.description,
           card_id: item.card_id,
-          card_workspace_id: chosenCard.workspace_id,
+          card_workspace_id: chosenCard?.workspace_id ?? null,
           workspace_id: item.workspace_id,
           card_quote: item.card_quote ?? null,
           workspace_quote: item.workspace_quote ?? null,
@@ -3174,10 +3228,12 @@ function validateTurnPlanInternal(
     ? anchorMoneyField(q?.declared_monthly_income, q?.declared_monthly_income_quote)
     : {}
 
+  const cardWorkspaceClarify = action === 'registrar' && safeItems.length === 1 && !!cardWorkspaceConflictQuestion
+
   return {
     content_kind: contentKind,
-    action: agendaUnanchored ? 'perguntar' : action,
-    operations: safeItems,
+    action: agendaUnanchored || cardWorkspaceClarify ? 'perguntar' : action,
+    operations: cardWorkspaceClarify ? [] : safeItems,
     invoice_choice: invoiceChoice,
     targets,
     fields,
@@ -3212,7 +3268,11 @@ function validateTurnPlanInternal(
     declared_monthly_income_quote: anchoredDeclaredIncome.quote,
     printed_total: anchoredPrintedTotal.value,
     printed_total_quote: anchoredPrintedTotal.quote,
-    question: agendaUnanchored ? agendaMissingTimeQuestion(agendaRaw[0]?.title) : (raw.question ? String(raw.question) : undefined),
+    question: agendaUnanchored
+      ? agendaMissingTimeQuestion(agendaRaw[0]?.title)
+      : cardWorkspaceClarify
+      ? cardWorkspaceConflictQuestion
+      : (raw.question ? String(raw.question) : undefined),
     reply: raw.reply ? String(raw.reply) : undefined,
     menu_choice: menuChoice,
     app_only_requests: appOnlyRequests,
