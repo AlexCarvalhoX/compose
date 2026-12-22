@@ -891,8 +891,9 @@ export function isAmountAnchored(
   // fala; sem ela, a citação responde por si — em texto nada disso conta,
   // senão o modelo se auto-autorizaria.
   const mediaWithoutReading = source === 'media' && !(reading ?? '').trim()
+  const itemSourceQuote = (item.source_quote ?? '').trim()
   const spokenPhrase = mediaWithoutReading
-    ? ((item.source_quote ?? '').trim() || quote)
+    ? (!itemSourceQuote || !quoteLooksLikeMoney(itemSourceQuote) ? quote : itemSourceQuote)
     : ''
   const sourceText = `${rawMessage ?? ''}\n${reading ?? ''}\n${spokenPhrase}`
 
