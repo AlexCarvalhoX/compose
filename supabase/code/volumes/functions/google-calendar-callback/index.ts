@@ -3,7 +3,8 @@ import { DEFAULT_APP_ORIGIN, resolveAllowedOrigin } from "../_shared/allowedOrig
 
 const GOOGLE_CLIENT_ID = Deno.env.get("GOOGLE_CALENDAR_CLIENT_ID")!;
 const GOOGLE_CLIENT_SECRET = Deno.env.get("GOOGLE_CALENDAR_CLIENT_SECRET")!;
-const REDIRECT_URI = `${Deno.env.get("SUPABASE_URL")}/functions/v1/google-calendar-callback`;
+const PUBLIC_SUPABASE_URL = (Deno.env.get("PUBLIC_SUPABASE_URL") || Deno.env.get("SUPABASE_URL") || "").replace(/\/+$/, "");
+const REDIRECT_URI = `${PUBLIC_SUPABASE_URL}/functions/v1/google-calendar-callback`;
 const FALLBACK_APP_URL = DEFAULT_APP_ORIGIN;
 
 function redirectTo(baseUrl: string, status: string, reason?: string) {

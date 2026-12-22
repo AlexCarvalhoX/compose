@@ -85,13 +85,12 @@ Deno.serve(async (req) => {
   }
 
   const expectedSecret = Deno.env.get('BREVO_WEBHOOK_SECRET')?.trim() || ''
-  const url = new URL(req.url)
-  const querySecret = url.searchParams.get('secret') || ''
+  // Segredo nunca trafega na query string (?secret=) para não vazar em logs de proxy/Kong/Traefik.
+  // Aceita exclusivamente via Header (`x-brevo-secret` ou `Authorization: Bearer`).
   const headerSecret = req.headers.get('x-brevo-secret') || ''
   const bearer = extractBearer(req)
 
   const authorized =
-    safeEqual(querySecret, expectedSecret) ||
     safeEqual(headerSecret, expectedSecret) ||
     safeEqual(bearer, expectedSecret)
 

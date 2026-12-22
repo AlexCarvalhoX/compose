@@ -3,7 +3,8 @@ import { corsHeaders } from "https://esm.sh/@supabase/supabase-js@2.95.3/cors";
 import { DEFAULT_APP_ORIGIN, isAllowedOrigin, resolveAllowedOrigin } from "../_shared/allowedOrigins.ts";
 
 const GOOGLE_CLIENT_ID = Deno.env.get("GOOGLE_CALENDAR_CLIENT_ID")!;
-const REDIRECT_URI = `${Deno.env.get("SUPABASE_URL")}/functions/v1/google-calendar-callback`;
+const PUBLIC_SUPABASE_URL = (Deno.env.get("PUBLIC_SUPABASE_URL") || Deno.env.get("SUPABASE_URL") || "").replace(/\/+$/, "");
+const REDIRECT_URI = `${PUBLIC_SUPABASE_URL}/functions/v1/google-calendar-callback`;
 const SCOPES = "https://www.googleapis.com/auth/calendar.events";
 
 Deno.serve(async (req) => {
