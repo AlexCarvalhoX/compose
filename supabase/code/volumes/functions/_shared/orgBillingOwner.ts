@@ -14,8 +14,9 @@ export async function isOrgBillingOwner(
 ): Promise<boolean> {
   if (!userId || !organizationId) return false;
 
-  // A tabela não tem coluna `id` (PK composta user_id + organization_id):
-  // selecionar `id` faz o PostgREST errar e todo dono ≠ created_by era barrado.
+  // `organization_memberships` não tem coluna `id` (chave é user_id + organization_id).
+  // Falha de leitura nega: a compatibilidade com espaço antigo só vale quando a
+  // consulta CONFIRMA que não existe dono ativo.
   const { data: membership, error: membershipError } = await serviceClient
     .from("organization_memberships")
     .select("user_id")
@@ -26,12 +27,10 @@ export async function isOrgBillingOwner(
     .maybeSingle();
 
   if (membershipError) {
-    console.warn("[orgBillingOwner] membership lookup failed:", membershipError.message);
+    console.error("[org_billing_owner_lookup_failed]", { step: "membership", code: membershipError.code });
+    return false;
   }
-  if (membership?.user_id) return true;
-
-  // Compatibilidade com organização legada sem linha owner populada, mas
-  // somente se o usuário ainda for membro ativo ou o criador original sem outro dono.
+  if (membership) return true;
   const { data: anyOwner, error: anyOwnerError } = await serviceClient
     .from("organization_memberships")
     .select("user_id")
@@ -42,15 +41,20 @@ export async function isOrgBillingOwner(
     .maybeSingle();
 
   if (anyOwnerError) {
-    console.warn("[orgBillingOwner] any-owner lookup failed:", anyOwnerError.message);
+    console.error("[org_billing_owner_lookup_failed]", { step: "any_owner", code: anyOwnerError.code });
+    return false;
   }
-  if (anyOwner?.user_id) return false;
+  if (anyOwner) return false;
 
-  const { data: org } = await serviceClient
+  const { data: org, error: orgError } = await serviceClient
     .from("organizations")
     .select("created_by")
     .eq("id", organizationId)
     .maybeSingle();
 
-  return org?.created_by === userId;
+  if (orgError) {
+    console.error("[org_billing_owner_lookup_failed]", { step: "organization", code: orgError.code });
+    return false;
+  }
+  return !!org?.created_by && org.created_by === userId;
 }

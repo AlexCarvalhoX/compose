@@ -591,7 +591,7 @@ Deno.serve(async (req) => {
 
             const { count: orgCount } = await supabase
               .from("organization_memberships")
-              .select("organization_id", { count: "exact", head: true })
+              .select("user_id", { count: "exact", head: true })
               .eq("user_id", tokenRow.user_id)
               .eq("active", true);
             const workspacePrefix = (orgCount ?? 1) > 1 && orgName ? `[${orgName}] ` : "";
