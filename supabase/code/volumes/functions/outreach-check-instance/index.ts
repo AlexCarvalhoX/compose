@@ -84,6 +84,15 @@ Deno.serve(async (req) => {
       const wBody = await wResp.json().catch(() => ({}));
       const cfg = (wBody as any)?.webhook ?? wBody;
       const rawUrl = String((cfg as any)?.url ?? "");
+      const cfgHeaders = (cfg as any)?.headers;
+      const hasHeaderSecret = !!(
+        cfgHeaders &&
+        typeof cfgHeaders === "object" &&
+        Object.entries(cfgHeaders as Record<string, unknown>).some(
+          ([k, v]) => k.toLowerCase() === "x-outreach-secret" && typeof v === "string" && v.length > 0,
+        )
+      );
+      const secretInUrl = /secret=/i.test(rawUrl);
       webhook = {
         read: true,
         http_status: wResp.status,
@@ -91,7 +100,8 @@ Deno.serve(async (req) => {
         // nunca devolvemos o segredo
         url: rawUrl.replace(/secret=[^&]*/i, "secret=***"),
         points_to_us: rawUrl.includes("receive-outreach-whatsapp"),
-        has_secret: /secret=/i.test(rawUrl),
+        has_secret: hasHeaderSecret || secretInUrl,
+        secret_in_url: secretInUrl,
         events: Array.isArray((cfg as any)?.events) ? (cfg as any).events : [],
       };
     } catch (e) {

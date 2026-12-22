@@ -4,7 +4,7 @@
 
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.95.3";
-import { safeEqual } from "../_shared/safeEqual.ts";
+import { extractBearer, safeEqual } from "../_shared/safeEqual.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -14,10 +14,9 @@ const corsHeaders = {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
-  // Shared-secret obrigatório (Evolution envia via query string ou header).
+  // Shared-secret obrigatório exclusivamente via Header (nunca query string ?secret=).
   const OUTREACH_SECRET = Deno.env.get("WHATSAPP_OUTREACH_SECRET") || "";
-  const url = new URL(req.url);
-  const provided = url.searchParams.get("secret") || req.headers.get("x-outreach-secret") || "";
+  const provided = req.headers.get("x-outreach-secret") || extractBearer(req) || "";
   if (!safeEqual(provided, OUTREACH_SECRET)) {
     console.warn("[outreach_webhook_rejected]", JSON.stringify({ configured: OUTREACH_SECRET.length > 0, has_secret: provided.length > 0 }));
     return new Response(JSON.stringify({ error: "Unauthorized" }), {

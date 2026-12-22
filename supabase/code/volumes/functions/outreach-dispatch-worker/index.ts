@@ -405,7 +405,8 @@ Deno.serve(async (req) => {
       // Sem MESSAGES_UPDATE não existe confirmação de entrega — só "aceito".
       try {
         const dayKey = brtDateKey();
-        const hookUrl = `${Deno.env.get("SUPABASE_URL")}/functions/v1/receive-outreach-whatsapp`;
+        const publicSupabaseUrl = (Deno.env.get("PUBLIC_SUPABASE_URL") || Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "");
+        const hookUrl = `${publicSupabaseUrl}/functions/v1/receive-outreach-whatsapp`;
         const secret = Deno.env.get("WHATSAPP_OUTREACH_SECRET") || "";
         if (!secret) {
           await supabase.from("outreach_numbers").update({ status: "pausado" }).eq("id", waNumber.id);
@@ -416,16 +417,25 @@ Deno.serve(async (req) => {
           });
         }
 
+        const hasHeaderSecret = (headers: unknown): boolean => {
+          if (!headers || typeof headers !== "object") return false;
+          return Object.entries(headers as Record<string, unknown>).some(
+            ([k, v]) => k.toLowerCase() === "x-outreach-secret" && typeof v === "string" && v.length > 0,
+          );
+        };
+
         const readWebhook = async () => {
           const verifyResp = await fetch(`${origin}/webhook/find/${encodeURIComponent(waNumber.evolution_instance)}`, {
             headers: { apikey: evoKey, "Content-Type": "application/json" },
           });
           const verifyBody = await verifyResp.json().catch(() => ({}));
           const configured = verifyBody?.webhook ?? verifyBody;
+          const configuredUrl = String(configured?.url || "");
           const configuredEvents = Array.isArray(configured?.events) ? configured.events.map(String) : [];
           const verified = verifyResp.ok
-            && String(configured?.url || "").includes("receive-outreach-whatsapp")
-            && String(configured?.url || "").includes("secret=")
+            && configuredUrl.includes("receive-outreach-whatsapp")
+            && !/secret=/i.test(configuredUrl)
+            && hasHeaderSecret(configured?.headers)
             && configuredEvents.includes("MESSAGES_UPSERT")
             && configuredEvents.includes("MESSAGES_UPDATE");
           return { verified, status: verifyResp.status };
@@ -439,7 +449,8 @@ Deno.serve(async (req) => {
             body: JSON.stringify({
               webhook: {
                 enabled: true,
-                url: `${hookUrl}?secret=${encodeURIComponent(secret)}`,
+                url: hookUrl,
+                headers: { "x-outreach-secret": secret },
                 byEvents: false,
                 base64: false,
                 events: ["MESSAGES_UPSERT", "MESSAGES_UPDATE"],

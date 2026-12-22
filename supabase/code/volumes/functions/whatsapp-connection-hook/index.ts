@@ -23,7 +23,7 @@ import { buildEvolutionEndpoint } from '../_shared/evolutionUrl.ts'
 import { phoneVariantsForLookup } from '../_shared/phoneNormalize.ts'
 import { adminAlertEmail } from '../_shared/adminAlertRecipient.ts'
 import { requireCronAuth } from '../_shared/cronAuth.ts'
-import { safeEqual } from '../_shared/safeEqual.ts'
+import { extractBearer, safeEqual } from '../_shared/safeEqual.ts'
 
 
 const corsHeaders = {
@@ -336,8 +336,7 @@ Deno.serve(async (req) => {
   // segredo existir, ele passa a ser obrigatório.
   const CONN_SECRET = Deno.env.get('WHATSAPP_CONNECTION_SECRET') || ''
   if (CONN_SECRET) {
-    const url = new URL(req.url)
-    const provided = url.searchParams.get('secret') || req.headers.get('x-connection-secret') || ''
+    const provided = req.headers.get('x-connection-secret') || extractBearer(req) || ''
     if (!safeEqual(provided, CONN_SECRET)) {
       console.warn('[wa_conn_webhook_rejected] bad_secret')
       return json({ error: 'Unauthorized' }, 401)
