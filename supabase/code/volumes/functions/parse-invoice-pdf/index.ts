@@ -244,10 +244,12 @@ line_count deve ser o número total de itens em lines[].`
       tool_choice: { type: 'function', function: { name: 'extract_invoice_structure' } },
     })
 
+    const resolvedModel = response.headers.get('x-axia-resolved-model') || 'google/gemini-2.5-flash-lite'
+
     if (!response.ok) {
       const status = response.status
       const ms = Date.now() - t0
-      await recordFailure(svcClient, { ...aiCtx, model: 'google/gemini-2.5-flash-lite', status, ms })
+      await recordFailure(svcClient, { ...aiCtx, model: resolvedModel, status, ms })
 
       if (status === 429) return jsonResponse({ error: 'Estamos processando muitas faturas agora. Tenta de novo em alguns segundos.' }, 429)
       if (status === 402) return jsonResponse({ error: 'Suas unidades de IA deste mês chegaram ao limite. Você pode adicionar um pacote extra ou ajustar seu plano.', code: 'PLAN_BLOCKED', cta_url: '/upgrade' }, 402)
@@ -261,9 +263,10 @@ line_count deve ser o número total de itens em lines[].`
 
     // Record AI success (porta única: registra ai_call_log + debita unidades do pool oficial)
     await recordSuccess(svcClient, {
-      ...aiCtx, model: 'google/gemini-2.5-flash-lite',
+      ...aiCtx, model: resolvedModel,
       tokensIn: data.usage?.prompt_tokens || 0,
       tokensOut: data.usage?.completion_tokens || 0,
+      tokensInCached: data.usage?.prompt_tokens_details?.cached_tokens || 0,
       ms,
     })
 
