@@ -254,8 +254,9 @@ services:
       # GOTRUE_HOOK_SEND_SMS_SECRETS: "v1,whsec_VGhpcyBpcyBhbiBleGFtcGxlIG9mIGEgc2hvcnRlciBCYXNlNjQgc3RyaW5n"
 
       # Hook de e-mails de Auth (React Email PT-BR via auth-email-hook → Brevo)
+      # GoTrue exige HTTPS para hooks fora de localhost/127.0.0.1/::1.
       GOTRUE_HOOK_SEND_EMAIL_ENABLED: ${HOOK_SEND_EMAIL_ENABLED:-false}
-      GOTRUE_HOOK_SEND_EMAIL_URI: ${HOOK_SEND_EMAIL_URI:-http://functions:9000/auth-email-hook}
+      GOTRUE_HOOK_SEND_EMAIL_URI: ${HOOK_SEND_EMAIL_URI:-${API_EXTERNAL_URL}/functions/v1/auth-email-hook}
       GOTRUE_HOOK_SEND_EMAIL_SECRETS: ${SEND_EMAIL_HOOK_SECRET:-}
 
   rest:
