@@ -245,6 +245,7 @@ export async function handleBench(req: Request, corsHeaders: Record<string, stri
         continue
       }
       // Envelope de PRODUÇÃO — mesmo builder do pipeline, organização real.
+      const hasRecentSnapshot = !!(item.envelope && 'recent_entries' in item.envelope)
       const envelope = await buildContextEnvelope({
         supabase: admin,
         phone: 'bench',
@@ -252,6 +253,7 @@ export async function handleBench(req: Request, corsHeaders: Record<string, stri
         workspaces: Array.isArray(item.envelope?.workspaces) && item.envelope.workspaces.length > 0
           ? item.envelope.workspaces
           : undefined,
+        asOfIso: !hasRecentSnapshot && item.created_at ? String(item.created_at) : undefined,
       })
       if (item.envelope?.quoted_media) envelope.quoted_media = item.envelope.quoted_media
       if (item.envelope?.quoted_target) envelope.quoted_target = item.envelope.quoted_target

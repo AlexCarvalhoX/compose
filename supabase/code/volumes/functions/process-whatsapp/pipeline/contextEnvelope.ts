@@ -463,6 +463,8 @@ export async function buildContextEnvelope(args: {
   workspaces?: Array<{ id: string; orgId: string; name: string; type: string; isDefault?: boolean }>
   /** Quem escreveu: colaborador de empresa sem permissão só enxerga o que é dele. */
   user_id?: string
+  /** Relógio congelado exclusivo da bancada quando o caso não salvou snapshot de recent_entries. */
+  asOfIso?: string | null
 }): Promise<ContextEnvelope> {
   const { supabase, phone, organization_id } = args
   const empty: ContextEnvelope = {
@@ -496,7 +498,10 @@ export async function buildContextEnvelope(args: {
   }
   if (!supabase || !organization_id) return empty
 
-  const sinceIso = new Date(Date.now() - RECENT_WINDOW_HOURS * 3600_000).toISOString()
+  const parsedAsOf = args.asOfIso ? Date.parse(args.asOfIso) : NaN
+  const asOfIsoValid = Number.isFinite(parsedAsOf) ? new Date(parsedAsOf).toISOString() : null
+  const refMs = asOfIsoValid ? parsedAsOf : Date.now()
+  const sinceIso = new Date(refMs - RECENT_WINDOW_HOURS * 3600_000).toISOString()
 
   try {
     // Move I.16 (Etapa B): com múltiplos espaços o envelope enxerga os
@@ -519,6 +524,22 @@ export async function buildContextEnvelope(args: {
     const openToday = todayBRT()
     const openFrom = shiftIsoDate(openToday, -OPEN_WINDOW_PAST_DAYS)
     const openTo = shiftIsoDate(openToday, OPEN_WINDOW_FUTURE_DAYS)
+    const pagarQueryBase = supabase
+      .from('contas_pagar')
+      .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_pagamento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id, credit_card_id')
+      .in('organization_id', recentOrgIds)
+      .gte('created_at', sinceIso)
+    const pagarQuery = (asOfIsoValid ? pagarQueryBase.lt('created_at', asOfIsoValid) : pagarQueryBase)
+      .order('created_at', { ascending: false })
+      .limit(RECENT_LIMIT)
+    const receberQueryBase = supabase
+      .from('contas_receber')
+      .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_recebimento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id')
+      .in('organization_id', recentOrgIds)
+      .gte('created_at', sinceIso)
+    const receberQuery = (asOfIsoValid ? receberQueryBase.lt('created_at', asOfIsoValid) : receberQueryBase)
+      .order('created_at', { ascending: false })
+      .limit(RECENT_LIMIT)
     const [catsRes, subsRes, cardsPerOrg, pagarRes, receberRes, orgRes, rulesRes, botRes, turnMemory, pendingMenu, knownRes, openPagarRes, openReceberRes] = await Promise.all([
       supabase.rpc('get_categories_for_org', { p_org_id: catalogOrgId }),
       supabase.rpc('get_subcategories_for_org', { p_org_id: catalogOrgId }),
@@ -527,20 +548,8 @@ export async function buildContextEnvelope(args: {
         const ws = args.workspaces?.find((w) => w.orgId === orgId)
         return list.map((c) => ({ ...c, org_id: orgId, workspace_id: ws?.id }))
       })).then((groups) => groups.flat()),
-      supabase
-        .from('contas_pagar')
-        .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_pagamento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id, credit_card_id')
-        .in('organization_id', recentOrgIds)
-        .gte('created_at', sinceIso)
-        .order('created_at', { ascending: false })
-        .limit(RECENT_LIMIT),
-      supabase
-        .from('contas_receber')
-        .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_recebimento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id')
-        .in('organization_id', recentOrgIds)
-        .gte('created_at', sinceIso)
-        .order('created_at', { ascending: false })
-        .limit(RECENT_LIMIT),
+      pagarQuery,
+      receberQuery,
       getWaStatusDefault(supabase, catalogOrgId, 'expense'),
       supabase
         .from('classification_rules')
