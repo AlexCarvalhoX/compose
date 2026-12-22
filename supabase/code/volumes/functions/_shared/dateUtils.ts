@@ -87,6 +87,13 @@ export function buildTemporalContext(today: string): string {
   const weekday = WEEKDAYS_PT[date.getUTCDay()];
   const monthName = MONTHS_PT[m - 1];
   const yyyymm = `${y}-${String(m).padStart(2, '0')}`;
+  const prevMonthDate = new Date(Date.UTC(y, m - 2, 1));
+  const prevMonthName = MONTHS_PT[prevMonthDate.getUTCMonth()];
+  const prevMonthYear = prevMonthDate.getUTCFullYear();
+  const prevYyyymm = `${prevMonthYear}-${String(prevMonthDate.getUTCMonth() + 1).padStart(2, '0')}`;
+  const turnOfMonthLine = d <= 3
+    ? `\n- Virada de mês (dia ${d}): pedido genérico "do mês" sem mês nomeado refere-se a ${prevMonthName}/${prevMonthYear} (${prevYyyymm}).`
+    : '';
   const nextMonthDate = new Date(Date.UTC(y, m, 1));
   const nextMonthName = MONTHS_PT[nextMonthDate.getUTCMonth()];
   const nextMonthYear = nextMonthDate.getUTCFullYear();
@@ -98,6 +105,7 @@ export function buildTemporalContext(today: string): string {
 
   return `Hoje é ${weekday}, ${d} de ${monthName} de ${y} (${today}).
 - Mês corrente: ${monthName}/${y} (${yyyymm})
+- Mês anterior (fechado): ${prevMonthName}/${prevMonthYear} (${prevYyyymm})${turnOfMonthLine}
 - Próximo mês: ${nextMonthName}/${nextMonthYear}
 - Mesmo mês ano que vem: ${sameMonthNextYear}
 - Ontem: ${yesterday}  |  Amanhã: ${tomorrow}
