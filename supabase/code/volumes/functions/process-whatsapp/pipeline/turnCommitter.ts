@@ -10,7 +10,7 @@ import { claimNotice } from '../../_shared/whatsapp/noticeMemory.ts'
  */
 import { fetchAllRows } from '../../_shared/fetchAllRows.ts'
 import type { ContextEnvelope } from './contextEnvelope.ts'
-import type { TurnItem, TurnPlan } from './turnResolver.ts'
+import { genericCatalogPair, type TurnItem, type TurnPlan } from './turnResolver.ts'
 import { payableAmount, planIsSafeToExecute } from './turnExecutor.ts'
 import { resolveCardDueDate } from '../../_shared/cardDueDate.ts'
 import { billingMonthLabel, planCardLink, type CardLinkPlanRow } from '../../_shared/cardLinkPatch.ts'
@@ -657,7 +657,7 @@ export async function commitTurnPlan(args: {
       delete editFields.workspace_quote
       const moveOnlyReceipt = (): TurnCommitResult => ({
         ok: true,
-        reply: `✅ *${targets.length === 1 ? 'Lançamento movido' : 'Lançamentos movidos'}*\n\n${targets.map((target, index) => `${index + 1}. *${target.description ?? 'Lançamento'}* · ${formatBrl(Number(target.amount ?? 0))}`).join('\n')}\n\n${workspaceMoveNote}`,
+        reply: `✅ *${targets.length === 1 ? 'Lançamento movido' : 'Lançamentos movidos'}*\n\n${targets.map((target, index) => `${targets.length === 1 ? '' : `${index + 1}. `}*${target.description ?? 'Lançamento'}* · ${formatBrl(Number(target.amount ?? 0))}`).join('\n')}\n\n${workspaceMoveNote}`,
         affected_ids: targets.map((target) => target.id),
         planned_rows: targets.length,
         persisted_rows: targets.length,
@@ -880,6 +880,30 @@ export async function commitTurnPlan(args: {
       }
       const changesFor = (target: (typeof targets)[number]): Record<string, unknown> => {
         const base = changesForTarget(changes, target)
+        // Move I.70: ao virar despesa <-> receita sem categoria explícita,
+        // remapeia categoria incompatível (ex.: "Alimentação › Supermercado"
+        // em `contas_receber`) para o par genérico real do catálogo na nova
+        // direção (`Receita › Geral` / `Outros › Geral`).
+        if (args.plan.action === 'editar' && (base.direction === 'income' || base.direction === 'expense') && !base.category) {
+          const flipsTable = (target.table === 'contas_pagar' && base.direction === 'income')
+            || (target.table === 'contas_receber' && base.direction === 'expense')
+          if (flipsTable) {
+            const newDir = base.direction as 'income' | 'expense'
+            const catType = String(args.envelope.category_types?.[target.category ?? ''] ?? '').trim().toLowerCase()
+            const acceptsNewDir = Boolean(target.category) && Boolean(catType) && (
+              newDir === 'income'
+                ? ['ambos', 'both', 'receita', 'income', 'receber'].includes(catType)
+                : ['ambos', 'both', 'despesa', 'expense', 'pagar'].includes(catType)
+            )
+            if (!acceptsNewDir) {
+              const fallbackPair = genericCatalogPair(args.envelope, newDir)
+              if (fallbackPair) {
+                base.category = fallbackPair.category
+                if (!base.subcategory) base.subcategory = fallbackPair.subcategory ?? null
+              }
+            }
+          }
+        }
         if (!linkCardId || target.table !== 'contas_pagar') return base
         const pack = cardLinkByTarget.get(target.id)
         if (pack) return { ...base, ...pack }
@@ -988,7 +1012,7 @@ export async function commitTurnPlan(args: {
             }))
             const already = orgTargets
               .map((target, index) =>
-                `${index + 1}. *${target.description ?? 'Lançamento'}* · ${formatBrl(Number(target.amount ?? 0))}`
+                `${orgTargets.length === 1 ? '' : `${index + 1}. `}*${target.description ?? 'Lançamento'}* · ${formatBrl(Number(target.amount ?? 0))}`
               )
               .join('\n')
             return {
@@ -1029,16 +1053,20 @@ export async function commitTurnPlan(args: {
        )
         let unchangedCount = 0
         const alreadyLines: string[] = []
+        const singleTarget = orderedTargets.length === 1
+        const bodyIndent = singleTarget ? '' : '   '
+        const explicitCategoryEdit = Boolean(args.plan.fields?.category || args.plan.fields?.subcategory)
         const lines = args.plan.action === 'cancelar'
           ? orderedTargets.map((target, index) => {
             // Rótulo de ausência nunca é nome no recibo (igual ao registro).
             const description = isNeutralTitle(String(target.description ?? '')) ? '' : (target.description ?? 'Lançamento')
             const amount = Number(target.amount ?? 0)
             const rows = target.row_ids?.length ?? 1
+            const numPrefix = singleTarget ? '' : `${index + 1}. `
             const name = description ? `*${description}* · ` : ''
             return rows > 1
-              ? `${index + 1}. ${name}série de ${rows} parcelas · ${formatBrl(amount)} cada`
-              : `${index + 1}. ${name}${description ? formatBrl(amount) : `*${formatBrl(amount)}*`}`
+              ? `${numPrefix}${name}série de ${rows} parcelas · ${formatBrl(amount)} cada`
+              : `${numPrefix}${name}${description ? formatBrl(amount) : `*${formatBrl(amount)}*`}`
           })
           : persisted.map((entry, index) => {
             const row = (entry.after ?? entry.before ?? {}) as Record<string, unknown>
@@ -1048,14 +1076,15 @@ export async function commitTurnPlan(args: {
             const neutral = isNeutralTitle(rawDescription)
             const description = neutral ? '' : rawDescription
             const amount = Number(row.valor ?? orderedTargets[index]?.amount ?? 0)
+           const numPrefix = singleTarget ? '' : `${index + 1}. `
            // Virou parcelado: o recibo mostra a parcela E o total, senão o
            // usuário lê "R$ 101,98" e acha que o valor da compra encolheu.
            const parcelas = Number(row.total_parcelas ?? 0)
            const head = parcelas > 1
-             ? `${index + 1}. ${neutral ? '' : `*${description}* · `}${parcelas}x de ${formatBrl(amount)} · total ${formatBrl(Number((amount * parcelas).toFixed(2)))}`
+             ? `${numPrefix}${neutral ? '' : `*${description}* · `}${parcelas}x de ${formatBrl(amount)} · total ${formatBrl(Number((amount * parcelas).toFixed(2)))}`
              : neutral
-               ? `${index + 1}. *${formatBrl(amount)}*`
-               : `${index + 1}. *${description}* · ${formatBrl(amount)}`
+               ? `${numPrefix}*${formatBrl(amount)}*`
+               : `${numPrefix}*${description}* · ${formatBrl(amount)}`
             // "Atualizado" sem dizer O QUE mudou obriga o usuário a abrir o app
             // pra conferir (12/08/2026, trace 02f37aa4). O recibo mostra o campo
             // que de fato mudou, no formato antes → depois.
@@ -1077,7 +1106,11 @@ export async function commitTurnPlan(args: {
             }
             const diff = editDiffLines(before, entry.after as Record<string, unknown> | null, cardNames, taxonomyLabels)
               // Na virada, "pago → recebido" é o MESMO fato transportado.
+              // E quando a categoria foi remapeada automaticamente (sem o
+              // usuário pedir categoria), `currentStateLine` já mostra o novo
+              // par sem poluir o diff (Move I.70).
               .filter((line) => !(flipped && line.startsWith('🔖 Status')))
+              .filter((line) => !(flipped && !explicitCategoryEdit && (line.startsWith('📂 Categoria') || line.startsWith('📂 Subcategoria'))))
             const state = currentStateLine(entry.after as Record<string, unknown> | null, {
               table: (toTable ?? fromTable) as 'contas_pagar' | 'contas_receber' | null,
               ...taxonomyLabels,
@@ -1085,11 +1118,11 @@ export async function commitTurnPlan(args: {
             const body = typeLine ? [typeLine, ...diff] : diff
             if (!body.length) {
               unchangedCount += 1
-              alreadyLines.push(state ? `${head}\n   ${state}` : head)
+              alreadyLines.push(state ? `${head}\n${bodyIndent}${state}` : head)
               body.push('_Nada mudou neste lançamento._')
             }
             if (state) body.push(state)
-            return `${head}\n${body.map((d) => `   ${d}`).join('\n')}`
+            return `${head}\n${body.map((d) => `${bodyIndent}${d}`).join('\n')}`
          })
 
       // Regra 4: nenhum "atualizado" sem campo mudado. Se NADA mudou em
@@ -1402,6 +1435,8 @@ export async function commitTurnPlan(args: {
         spaceLabel: spaceReceiptLabel(part.orgType, hasMultipleSpaces),
         // Move E.1: a dica de edição só oferta "cartão" se a org tem cartão.
         hasCards: (args.envelope.cards?.length ?? 0) > 0,
+        // Move I.70: no fluxo ao vivo a dica entra pelo orçamento único do rodapé.
+        includeEditHint: false,
       }))
 
       // Move I.54: abatimento mostra o total REAL da fatura depois de gravar

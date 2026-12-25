@@ -269,6 +269,8 @@ async function deliverReplyWithFallback(args: {
   /** I.59 — id da mensagem (ou trace) do turno; a trava vale por telefone + turno. */
   turnKey?: string | null
   quote?: OutboundQuote
+  /** Move I.70 — recibos de commit real ou replay forçado nunca sofrem dedup por texto. */
+  skipContentDedup?: boolean
 }): Promise<{ delivered: boolean; deliveredText: string; usedFallback: boolean; failureReason?: string; skipped?: boolean }> {
   // Fase 3 — Lock por turno (60s) pra impedir 2-3 mensagens no mesmo invoke
   // quando bypass + render error + orphan recovery disparam em cascata.
@@ -307,7 +309,13 @@ async function deliverReplyWithFallback(args: {
 
   let primaryReason: string | undefined
   try {
-    const primary = await sendTextMessageDetailed(args.instance, args.phone, args.primaryReply, args.quote)
+    const primary = await sendTextMessageDetailed(
+      args.instance,
+      args.phone,
+      args.primaryReply,
+      args.quote,
+      args.skipContentDedup ? { skipContentDedup: true } : undefined,
+    )
     if (primary.ok) {
       return { delivered: true, deliveredText: args.primaryReply, usedFallback: false }
     }
@@ -3076,6 +3084,7 @@ async function sendTextMessageDetailed(
   number: string,
   text: string,
   quote?: OutboundQuote,
+  opts?: { skipContentDedup?: boolean },
 ): Promise<{ ok: boolean; reason?: string }> {
   // 🛡️ DEFESA GLOBAL contra vazamento técnico
   try {
@@ -3094,7 +3103,7 @@ async function sendTextMessageDetailed(
   // Regra 5 do plano mestre: falha é visível. Aviso de falha honesta NUNCA
   // entra no dedup — repetir "não gravei" na segunda tentativa é informação,
   // não spam (26/08/2026: duas falhas seguidas viraram uma resposta social).
-  const dedupExempt = isNonDedupableNotice(text)
+  const dedupExempt = Boolean(opts?.skipContentDedup) || isNonDedupableNotice(text)
   const fullHash = await sha256(text).catch(() => text.slice(0, 200))
   const dedupKey = `${cleanNum}:${fullHash}`
   const lastSent = _recentSends.get(dedupKey)
@@ -9217,7 +9226,7 @@ Deno.serve(async (req) => {
               const textToSend = menuPersisted
                 ? menuText
                 : // Fallback antigo se não conseguimos persistir o menu (sem orgId).
-                  `⏭️ *Já recebi ${msgInfo.type === 'audio' ? 'esse mesmo áudio' : msgInfo.type === 'image' ? 'essa mesma imagem' : 'essa mesma mensagem'} agorinha* — o recibo do anterior tá chegando.\n\n`
+                  `👀 *Já anotei ${msgInfo.type === 'audio' ? 'esse mesmo áudio' : msgInfo.type === 'image' ? 'essa mesma imagem' : 'essa mesma mensagem'} agorinha.*\n\n`
                   + `_Se foi sem querer, beleza, ignora essa._\n`
                   + `_Se você quis mesmo registrar 2x (ex.: comprou 2 vezes), aguarda uns 5 min e manda de novo — aí eu trato como lançamento novo._`
               await sendOnceOutbound({ instance: msgInfo.instance || '', phone: msgInfo.phone, text: textToSend, kind: 'final_receipt', messageId: messageId })
@@ -9261,6 +9270,20 @@ Deno.serve(async (req) => {
                 }))
               } catch {}
             }
+          }
+
+          // Move I.70: fecha o placeholder '__processing__' preservando a linha
+          // para o contador `hashDup.length` continuar enxergando o reenvio.
+          if (messageId) {
+            await supabase.from('whatsapp_conversations')
+              .update({
+                content: textBody || `[${msgInfo.type}]`,
+                organization_id: keyData.organization_id ?? null,
+              })
+              .eq('message_id', messageId)
+              .eq('role', 'user')
+              .eq('content', '__processing__')
+              .then(() => {}, () => {})
           }
 
           return new Response(JSON.stringify({ success: true, action: 'content_hash_duplicate_skipped' }), {
@@ -10268,6 +10291,7 @@ Deno.serve(async (req) => {
                 fallbackReply: null,
                 turnKey: messageId || v3Result.trace_id || null,
                 quote: outboundQuote(messageId, (body as any)?.data?.key?.remoteJid || (body as any)?.key?.remoteJid, Boolean(msgInfo.fromMe)),
+                skipContentDedup: Boolean((body as any)?.force_dedup_bypass) || Boolean(v3Result.short_circuit_stage?.startsWith('atomic_commit_success')),
               })
               try {
                 const { mark: __mk } = await import('../_shared/observability/mark.ts')
@@ -10373,12 +10397,30 @@ Deno.serve(async (req) => {
                 status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
               })
             }
-            // Sem fala e sem passthrough: o pipeline decidiu (dedup, envio já
-            // feito por dentro). Terminal — NUNCA cai no interceptor legado.
+            // Sem fala e sem passthrough: o pipeline decidiu (dedup, replay já
+            // enfileirado, envio já feito por dentro). Terminal — NUNCA cai no
+            // interceptor legado. Atualiza o placeholder '__processing__' e
+            // sinaliza delivery_success para o queue-worker fechar o ⏳ em ✅.
             interimTimer.cancel()
             typing.stop()
+            if (messageId) {
+              await supabase.from('whatsapp_conversations')
+                .update({ content: msgInfo.text || '', organization_id: phoneUser.orgId })
+                .eq('message_id', messageId)
+                .eq('role', 'user')
+                .eq('content', '__processing__')
+                .then(() => {}, () => {})
+            }
             console.warn('[unified_terminal_no_reply]', JSON.stringify({ trace_id: v3Result.trace_id, stage: v3Result.short_circuit_stage }))
-            return new Response(JSON.stringify({ success: true, action: 'unified_terminal_no_reply', pipeline: 'unified', trace_id: v3Result.trace_id, stage: v3Result.short_circuit_stage }), {
+            return new Response(JSON.stringify({
+              success: true,
+              processing_success: true,
+              delivery_success: true,
+              action: 'unified_terminal_no_reply',
+              pipeline: 'unified',
+              trace_id: v3Result.trace_id,
+              stage: v3Result.short_circuit_stage,
+            }), {
               status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
             })
           }
@@ -12125,6 +12167,7 @@ Deno.serve(async (req) => {
                   fallbackReply: null,
                   turnKey: messageId || v3Result.trace_id || null,
                 quote: outboundQuote(messageId, (body as any)?.data?.key?.remoteJid || (body as any)?.key?.remoteJid, Boolean(msgInfo.fromMe)),
+                  skipContentDedup: Boolean((body as any)?.force_dedup_bypass) || Boolean(v3Result.short_circuit_stage?.startsWith('atomic_commit_success')),
                 })
                 try {
                   const { mark: __mk } = await import('../_shared/observability/mark.ts')

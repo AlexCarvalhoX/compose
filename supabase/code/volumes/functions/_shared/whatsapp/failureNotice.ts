@@ -1,3 +1,5 @@
+import { isNeutralTitle } from './neutralTitle.ts'
+
 /**
  * Aviso de falha honesta — fonte ÚNICA do texto e da regra de dedup.
  *
@@ -110,9 +112,15 @@ export function sameAmountEditClarificationNotice(args: {
 }): string {
   const rawClean = (args.rawText ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
   const fmt = Number(args.targetAmount).toFixed(2).replace('.', ',')
-  const tipoAtual = args.targetDirection === 'income' ? 'receita' : 'despesa'
-  const desc = (args.targetDescription ?? '').trim() || (args.targetDirection === 'income' ? 'Recebimento sem detalhe' : 'Gasto sem detalhe')
-  return `${SAME_AMOUNT_EDIT_PREFIX} _"${rawClean}"_ com o mesmo valor de *${desc}* (R$ ${fmt} · ${tipoAtual}). 💬\n\nÉ um lançamento novo de R$ ${fmt} ou você quer ajustar esse lançamento anterior?`
+  const isInc = args.targetDirection === 'income'
+  const tipoAtual = isInc ? 'receita' : 'despesa'
+  const rawDesc = (args.targetDescription ?? '').trim()
+  const hasRealTitle = Boolean(rawDesc) && !isNeutralTitle(rawDesc)
+  const targetRef = hasRealTitle
+    ? `*${rawDesc}* (R$ ${fmt} · ${tipoAtual}) anotado recente`
+    : `${isInc ? 'uma receita' : 'uma despesa'} de *R$ ${fmt}* anotada recente`
+  const pron = hasRealTitle ? 'esse' : 'essa'
+  return `${SAME_AMOUNT_EDIT_PREFIX} _"${rawClean}"_, e já tem ${targetRef}. 🧡\n\nÉ um lançamento *novo* ou quer *ajustar* ${pron} anterior?`
 }
 
 const NON_DEDUPABLE = [HONEST_FAILURE_NOTICE, CONSENT_HOLD_FAILURE_NOTICE]
@@ -138,7 +146,7 @@ export function isNonDedupableNotice(text: string): boolean {
   // idêntico; engolir por dedup deixaria o usuário sem resposta justamente na
   // segunda tentativa.
   if (t.startsWith(`${AMOUNT_UNANCHORED_TEXT_PREFIX} _"`) && t.includes('não vi o valor')) return true
-  if (t.startsWith(`${SAME_AMOUNT_EDIT_PREFIX} _"`) && t.includes('mesmo valor de *')) return true
+  if (t.startsWith(`${SAME_AMOUNT_EDIT_PREFIX} _"`) && t.includes('recente. 🧡')) return true
   return t.startsWith(`${AMOUNT_UNANCHORED_PREFIX} _"`)
     && t.includes('não consegui confirmar o valor')
 }

@@ -1037,6 +1037,10 @@ export function renderBatchAutoRegistered(args: {
   /** Move E.1: a org tem cartão cadastrado? Sem cartão, a dica de edição
    *  nunca oferta "cartão" — não promete capacidade fora do contexto. */
   hasCards?: boolean
+  /** Move I.70: no pipeline ao vivo, a dica de edição entra pelo orçamento
+   *  único do rodapé (`createReceiptFooter` + `claimNotice`). Default `true`
+   *  para não quebrar chamadas diretas em testes unitários. */
+  includeEditHint?: boolean
 }): string {
   const count = args.items.length
   const expenses = args.items.filter((it) => it.type === 'expense').length
@@ -1298,14 +1302,17 @@ export function renderBatchAutoRegistered(args: {
 
 
   // Fix 21: frase de exemplo contextualizada com nomes reais do batch.
-  const contextHint = buildContextualEditHint(
-    args.items.map((it) => ({
-      card_name: it.card_name ?? null,
-      description: it.description ?? null,
-      amount_total: it.amount_total ?? null,
-    })),
-    args.hasCards ?? args.items.some((it) => !!it.card_name),
-  )
+  const contextHint = args.includeEditHint === false
+    ? ''
+    : buildContextualEditHint(
+      args.items.map((it) => ({
+        type: it.type,
+        card_name: it.card_name ?? null,
+        description: it.description ?? null,
+        amount_total: it.amount_total ?? null,
+      })),
+      args.hasCards ?? args.items.some((it) => !!it.card_name),
+    )
 
   // Respiro: recibo de UM lançamento fecha com UMA linha só, por prioridade
   // (⚠️ categoria/parcelamento › 💡 subcategoria › ✏️ convite de ajuste).

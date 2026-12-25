@@ -14,6 +14,7 @@ import { isNeutralTitle } from './neutralTitle.ts'
 
 
 export interface BatchHintItem {
+  type?: 'expense' | 'income'
   card_name?: string | null
   description?: string | null
   amount_total?: number | null
@@ -55,11 +56,13 @@ function pickSecondDistinct<T>(
  *  - Quando ambos faltam, cai num exemplo genérico mas referenciando o índice.
  */
 export function buildContextualEditHint(items: BatchHintItem[], hasCards = true): string {
-  // "cartão" só entra na dica quando a org tem cartão cadastrado. Oferecer
-  // edição de cartão pra quem não tem nenhum é prometer capacidade que o
-  // contexto não entrega (Move E.1) — e foi o que convidou o usuário a pedir
-  // "troca pro cartão de crédito" numa org sem cartão, derrubando o turno.
-  const cardFields = hasCards ? 'valor, título ou cartão' : 'valor ou título'
+  // "cartão" só entra na dica quando a org tem cartão cadastrado e o lote não
+  // é só de receitas (`contas_receber` não tem `credit_card_id`). Oferecer
+  // edição de cartão onde não existe é prometer capacidade que o contexto não
+  // entrega (Move E.1 / I.70).
+  const onlyIncome = Array.isArray(items) && items.length > 0 && items.every((it) => it.type === 'income')
+  const allowCards = hasCards && !onlyIncome
+  const cardFields = hasCards ? (onlyIncome ? 'valor ou título' : 'valor, título ou cartão') : 'valor ou título'
   if (!items || items.length === 0) {
     return [
       `_✏️ Precisa ajustar algo? Me diz o que muda (${cardFields}) que eu confiro a alteração._`,
@@ -68,18 +71,17 @@ export function buildContextualEditHint(items: BatchHintItem[], hasCards = true)
 
   // Item-alvo do exemplo de edição — preferimos um com cartão.
   const cardItem = pickFirstDistinct(items, (it) => it.card_name)
-  const cardName = hasCards ? (cardItem?.card_name?.trim() || null) : null
+  const cardName = allowCards ? (cardItem?.card_name?.trim() || null) : null
 
   // Lançamento ÚNICO: número não existe pro usuário ("cancela 1" com um item
   // só) e pronome não diz o que some ("cancela esse"). A dica nomeia o próprio
-  // lançamento, que é o que ele tem na frente. Verbo "apaga" em vez de
-  // "cancela": é como as pessoas falam e não se confunde com cancelar a conversa.
+  // lançamento, sem artigo masculino fixo ("o Farmácia" soava robótico).
   if (items.length === 1) {
     const name = shortName(items[0]?.description)
     if (name) {
-      return `_✏️ Quer ajustar o *${name}*? Me diz o que muda — ${cardFields} — ou "apaga o ${name}"._`
+      return `_✏️ Precisa ajustar *${name}*? Me diz o que muda (${cardFields}) ou "apaga ${name}"._`
     }
-    return `_✏️ Quer ajustar? Me diz o que muda (${cardFields}) ou "apaga esse lançamento"._`
+    return `_✏️ Precisa ajustar? Me diz o que muda (${cardFields}) ou "apaga esse lançamento"._`
   }
 
   // Constrói o exemplo. PR 7 — pra cancelamento, sempre sugerimos a sintaxe

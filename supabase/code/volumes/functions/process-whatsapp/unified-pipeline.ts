@@ -30,6 +30,7 @@ import { checkPoolBeforeAI } from '../_shared/pool/checkPool.ts'
 import { maybeBuildPoolUsageNotice, resolvePoolExhaustedReply } from '../_shared/pool/whatsappPoolNotice.ts'
 import {
   buildContextEnvelope,
+  findOpenQuestion,
   MENU_OPTION_IDS,
   type ContextEnvelope,
   type MediaTarget,
@@ -66,6 +67,7 @@ import {
   detectUnregisteredIssuer,
 } from './pipeline/cardEnrollmentHint.ts'
 import { claimNotice } from '../_shared/whatsapp/noticeMemory.ts'
+import { buildContextualEditHint } from '../_shared/whatsapp/contextualHints.ts'
 
 import {
   buildClassificationHonestyNote,
@@ -1359,7 +1361,9 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
     // silêncio ("505 Mamão" após "Recebido 505", "Recebido 225" após "225 aipim",
     // "Recebido 110" 49 min após "Pix enviado 110").
     const rawMsgForGuard = String(input.message_text || input.raw_message || '').trim()
-    const ambiguousSameAmountTarget = !answeredEditField
+    const openQForSameAmount = findOpenQuestion(envelope)
+    const answeringSameAmountClarification = openQForSameAmount?.stop_reason === 'same_amount_edit_clarification'
+    const ambiguousSameAmountTarget = !answeredEditField && !answeringSameAmountClarification
       ? detectAmbiguousSameAmountEdit(plan, authorization.mutationPlan, envelope, rawMsgForGuard)
       : null
     if (ambiguousSameAmountTarget) {
@@ -1605,9 +1609,11 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
       }))
       finalStage = replayed ? 'menu_media_dedup_forced_replay' : 'menu_media_dedup_forced'
       finalStatus = 'success'
+      // Move I.70: quando o replay já foi enfileirado e acordado, o "2" recebe
+      // apenas ✅ e o recibo real chega direto em seguida (sem bolha robótica).
       reply = replayed
-        ? `✅ Beleza, vou registrar agora. Já tô processando ${what} novamente. 🔄`
-        : `✅ Tá certo, vou registrar como lançamento novo.\n\n*Me reenvia ${what} agora* — vou processar normalmente, sem bloquear como duplicidade.`
+        ? ''
+        : `✅ Pode me mandar ${what} de novo agora que eu registro normalmente.`
       return output()
     }
 
@@ -1815,6 +1821,7 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
       // e avisos são fato e marcam o rodapé como ocupado; bloco educativo é
       // candidato e entra no MÁXIMO um, só quando nenhum fato falou.
       const footer = createReceiptFooter()
+      const hasInlineReceiptFooter = /\n(?:⚠️|💡) _/.test(reply)
       if (plan.action === 'registrar' && registered.length >= MAGIC_LINK_MIN_ITEMS) {
         const link = await createRegisteredReviewLink({
           supabase: input.supabase,
@@ -2312,6 +2319,31 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
           items: registered as any,
           source: String(source ?? 'text'),
         }))
+        // Move I.70: dica contextual de ajuste entra pelo orçamento único do
+        // rodapé, com cadência durável (1x/14 dias, máx 3x na vida). Nunca
+        // empilha sobre alertas, perguntas ou avisos inline do recibo.
+        if (!hasInlineReceiptFooter) {
+          footer.offerEducational(async () => {
+            const allowed = await claimNotice(input.supabase, {
+              organization_id: String(registered[0]?.org_id ?? input.organization_id ?? ''),
+              phone: input.phone,
+              key: 'contextual_edit_hint',
+              ttlSeconds: 14 * 24 * 3600,
+              maxLifetime: 3,
+              scope: 'phone',
+            })
+            if (!allowed) return ''
+            return buildContextualEditHint(
+              registered.map((r) => ({
+                type: r.type,
+                card_name: r.card_name,
+                description: r.description,
+                amount_total: r.amount_total,
+              })),
+              (envelope.cards?.length ?? 0) > 0,
+            )
+          })
+        }
       }
       // Acréscimo I.64 — entrada sem prova anotada como despesa deixa de ser
       // muda: UM aviso por recibo (mesmo em lote), só com o rodapé livre

@@ -56,11 +56,10 @@ export function buildMediaDedupMenuText(messageType: MediaDedupMessageType): str
         : 'essa mesma mensagem'
 
   return (
-    `⏭️ *Recebi ${baseLabel} agorinha* — o recibo do anterior tá chegando.\n\n` +
-    `_Se foi sem querer, beleza, ignora._\n` +
-    `_Se você quis mesmo mandar de novo (ex.: comprou 2x), me responde:_\n\n` +
-    `1️⃣ Ignorar — era engano\n` +
-    `2️⃣ Registrar mesmo assim — foi de propósito`
+    `👀 *Já anotei ${baseLabel} agorinha.*\n\n` +
+    `Quer lançar de novo?\n` +
+    `1️⃣ Não, foi sem querer\n` +
+    `2️⃣ Sim, registrar de novo`
   )
 }
 
@@ -246,6 +245,22 @@ export async function grantForceBypassAndReplay(
       return { replayed: false }
     }
     console.info('[dedup_force_replay_enqueued]', JSON.stringify({ phone: maskPhone(phone), original_message_id: origMsgId }))
+    // Acorda o worker imediatamente para o replay não esperar o vigia (Move I.70).
+    try {
+      const supabaseUrl = Deno.env.get('SUPABASE_URL')
+      const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+      if (supabaseUrl && serviceKey) {
+        fetch(`${supabaseUrl}/functions/v1/queue-worker`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${serviceKey}`,
+          },
+          body: JSON.stringify({ trigger: 'dedup_force_replay' }),
+          signal: AbortSignal.timeout(2000),
+        }).catch(() => {})
+      }
+    } catch { /* non-blocking wake */ }
     return { replayed: true }
   } catch (e) {
     console.warn('[dedup_force_replay_error]', (e as Error).message)

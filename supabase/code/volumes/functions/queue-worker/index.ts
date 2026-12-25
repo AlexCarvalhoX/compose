@@ -2,7 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.95.3'
 import { maskPhone } from '../_shared/logMask.ts'
 import { requireCronAuth } from '../_shared/cronAuth.ts'
 import { shouldSkipQueueJobAsStale, isConfirmationToken } from '../_shared/queue-follow-up-timing.ts'
-import { evaluateQuietWindow, isQuietWindowEnabled, loadQuietWindowParams } from '../_shared/whatsapp/quietWindow.ts'
+import { awaitsCompanion, evaluateQuietWindow, isQuietWindowEnabled, loadQuietWindowParams } from '../_shared/whatsapp/quietWindow.ts'
 import { acquireTurnLock, releaseTurnLock, isTurnLockEnabled } from '../_shared/whatsapp/turnLock.ts'
 import { ackReceived, ackThinking, ackDone, isReactionsEnabled, closeInstantAck } from '../_shared/whatsapp/sendReaction.ts'
 import { preserveQuoteContext } from './quoteContext.ts'
@@ -292,6 +292,10 @@ Deno.serve(async (req) => {
     const freshCandidates = [] as typeof eligibleCandidates
     // Hoisted pra ficar visível no quiet_window/coalesce (Fix P1).
     const phonesWithPendingConfirmation = new Set<string>()
+    // Move I.70: janela curta (5 min) de pergunta aberta / menu ativo — só ela
+    // pula quietWindow/coalesce para respostas curtas ("é gasto novo", "novo",
+    // "5000", "2"), sem nunca atrapalhar turnos normais ("Parcela telefone").
+    const phonesAwaitingDirectReply = new Set<string>()
 
     if (eligibleCandidates.length > 0) {
       // Fetch latest created_at per phone for the candidate phones
@@ -317,9 +321,10 @@ Deno.serve(async (req) => {
       try {
         const nowIso = new Date().toISOString()
         const recentTurnCutoff = new Date(nowMs - 5 * 60_000).toISOString()
+        const fiveMinCutoffMs = nowMs - 5 * 60_000
         const { data: stateRows } = await supabase
           .from('whatsapp_conversation_state')
-          .select('phone, menu_state, menu_payload, expires_at, last_coordinated_turn_at, active_provocation')
+          .select('phone, menu_state, menu_payload, expires_at, updated_at, last_coordinated_turn_at, active_provocation')
           .in('phone', phonesInBatch)
         for (const row of (stateRows || []) as any[]) {
           const notExpired = row.expires_at ? row.expires_at > nowIso : false
@@ -328,6 +333,17 @@ Deno.serve(async (req) => {
           const hasProvocation = row.active_provocation && Object.keys(row.active_provocation).length > 0
           if ((notExpired && (hasMenu || hasProvocation)) || hasCoord) {
             phonesWithPendingConfirmation.add(String(row.phone))
+          }
+          // Menu fresco (<5 min): resposta direta pula quiet window.
+          const freshMenuState = Boolean(row.menu_state) && String(row.updated_at ?? '') >= recentTurnCutoff
+          const payloadObj = row.menu_payload && typeof row.menu_payload === 'object' ? row.menu_payload as Record<string, any> : {}
+          const freshPayloadSlot = Object.entries(payloadObj).some(([key, val]) => {
+            if (key === 'force_dedup_bypass' || !val || typeof val !== 'object') return false
+            const ts = Date.parse(String(val.created_at ?? val.asked_at ?? ''))
+            return Number.isFinite(ts) && ts >= fiveMinCutoffMs
+          })
+          if (notExpired && (freshMenuState || freshPayloadSlot)) {
+            phonesAwaitingDirectReply.add(String(row.phone))
           }
         }
       } catch (e) {
@@ -360,11 +376,38 @@ Deno.serve(async (req) => {
             const ageMs = nowMs - new Date(pc.asked_at).getTime()
             if (ageMs >= 0 && ageMs <= 10 * 60_000) {
               phonesWithPendingConfirmation.add(p)
+              if (ageMs <= 5 * 60_000) phonesAwaitingDirectReply.add(p)
             }
           }
         }
       } catch (e) {
         console.warn('[pending_clarification_lookup_failed]', String((e as Error)?.message || e))
+      }
+
+      // Move I.70: detecta <PERGUNTA_ABERTA> do pipeline unificado (ex.:
+      // same_amount_edit_clarification, plan_amount_unanchored, ask_clarification)
+      // em `whatsapp_turn_memory` — só o último turno do telefone conta.
+      try {
+        const memCutoff = new Date(nowMs - 5 * 60_000).toISOString()
+        const { data: memRows } = await supabase
+          .from('whatsapp_turn_memory')
+          .select('phone, action, created_at')
+          .in('phone', phonesInBatch)
+          .gte('created_at', memCutoff)
+          .order('created_at', { ascending: false })
+          .limit(50)
+        const seenMemPhones = new Set<string>()
+        for (const row of (memRows || []) as any[]) {
+          const p = String(row.phone || '')
+          if (!p || seenMemPhones.has(p)) continue
+          seenMemPhones.add(p)
+          if (row.action === 'perguntar') {
+            phonesWithPendingConfirmation.add(p)
+            phonesAwaitingDirectReply.add(p)
+          }
+        }
+      } catch (e) {
+        console.warn('[turn_memory_open_question_lookup_failed]', String((e as Error)?.message || e))
       }
 
 
@@ -532,18 +575,35 @@ Deno.serve(async (req) => {
     const quietConfig = { enabled: quietEnabled, ...loadQuietWindowParams(Deno.env) }
     const quietDeferredIds = new Set<string>()
     const quietDroppedIds = new Set<string>()
+    let minQuietRemainingMs: number | null = null
     if (quietConfig.enabled) {
+      const freshCountByPhone = new Map<string, number>()
+      for (const job of freshCandidates) {
+        const p = String(job.phone || '')
+        freshCountByPhone.set(p, (freshCountByPhone.get(p) ?? 0) + 1)
+      }
       const byPhoneQuiet = new Map<string, typeof freshCandidates>()
       for (const job of freshCandidates) {
         const phone = String(job.phone || '')
-        // Fix P1: pula quiet_window se tem pending_confirmation E o texto é
-        // confirmation token (sim/não/ok). Confirmação não precisa esperar
-        // janela de fragmentos — vai DIRETO pro processamento.
+        // Fix P1 + Move I.70: pula quiet_window e coalesce legado quando:
+        //   1) replay forçado pela escolha 2️⃣ (não espera outra mensagem);
+        //   2) há pending_confirmation e texto é token curto (sim/não/ok);
+        //   3) há pergunta aberta/menu fresco (<5 min) e chegou 1 texto solto
+        //      ("é gasto novo", "novo", "ajustar", "5000", "2").
         const hasPending = phonesWithPendingConfirmation.has(phone)
         const jobText = (job.text_content || job.raw_payload?.text || job.caption || '').toString()
-        if (hasPending && isConfirmationToken(jobText)) {
+        const isForceReplay = job.raw_payload?.force_dedup_bypass === true
+        const isConfirmReply = hasPending && isConfirmationToken(jobText)
+        const isDirectReply = phonesAwaitingDirectReply.has(phone)
+          && (freshCountByPhone.get(phone) ?? 0) === 1
+          && job.message_type === 'text'
+        if (isForceReplay || isConfirmReply || isDirectReply) {
+          ;(job as any).__skip_text_coalesce = true
           console.log('[quiet_window_bypass_confirmation]', JSON.stringify({
-            job_id: job.id, phone, preview: jobText.slice(0, 20),
+            job_id: job.id,
+            phone,
+            reason: isForceReplay ? 'force_dedup_bypass' : (isConfirmReply ? 'confirmation_token' : 'direct_reply'),
+            preview: jobText.slice(0, 20),
           }))
           continue
         }
@@ -554,9 +614,15 @@ Deno.serve(async (req) => {
       for (const [phone, jobs] of byPhoneQuiet.entries()) {
         const decision = evaluateQuietWindow(jobs, nowMs, quietConfig)
         if (decision.action === 'defer') {
+          const targetWaitMs = awaitsCompanion(jobs)
+            ? Math.max(quietConfig.quietWindowMs, quietConfig.maxTurnWaitMs)
+            : quietConfig.quietWindowMs
+          const remMs = Math.max(250, Math.min(1500, targetWaitMs - decision.oldestAgeMs + 60))
+          minQuietRemainingMs = minQuietRemainingMs === null ? remMs : Math.min(minQuietRemainingMs, remMs)
           console.log('[quiet_window_defer]', JSON.stringify({
             phone,
             oldest_age_ms: decision.oldestAgeMs,
+            target_wait_ms: targetWaitMs,
             pending: decision.jobIds.length,
           }))
           for (const id of decision.jobIds) quietDeferredIds.add(id)
@@ -1086,7 +1152,7 @@ Deno.serve(async (req) => {
         const delayMs = leftBehindIds.samePhone.size > 0 || backlogReady > 0
           ? 300
           : deferredCount > 0
-          ? 1500
+          ? (deferredJobIds.size === 0 && minQuietRemainingMs !== null ? minQuietRemainingMs : 1500)
           : 3200
         try {
           const supabaseUrl = Deno.env.get('SUPABASE_URL')!
