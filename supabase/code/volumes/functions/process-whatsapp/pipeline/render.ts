@@ -1328,11 +1328,12 @@ export function renderBatchAutoRegistered(args: {
     : (actionLines.length > 0 ? actionLines : tipLines.slice(0, 1))
   const closing = footerLines.length > 0 ? '' : contextHint
 
+  const hasTrailingBlock = footerLines.length > 0 || Boolean(closing)
   return [
     header,
     '',
     ...body,
-    '',
+    ...(hasTrailingBlock ? [''] : []),
     ...(footerLines.length > 0 ? [...footerLines, ...(closing ? [''] : [])] : []),
     ...(closing ? [closing] : []),
   ].join('\n')
