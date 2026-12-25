@@ -61,6 +61,8 @@ export const ANON_FUNCTION_ONLY_NAMES: string[] = [
   'log_push_register_event',
   'get_referral_invite',
   'get_partner_report',
+  'report_login_unconfirmed',
+  'signup_email_status',
 ];
 
 /** Rede de segurança: prefixos de função de extensão, caso alguma seja

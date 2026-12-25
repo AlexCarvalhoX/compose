@@ -99,6 +99,22 @@ export const CONSENT_HOLD_FAILURE_NOTICE =
 export const CONSENT_MEDIA_RETRY_NOTICE =
   'Recebi seu áudio ou imagem, mas não consegui guardar o arquivo com segurança. Pode mandar de novo? Ainda não analisei o conteúdo. 🧡'
 
+/** Prefixo estável do aviso de valor repetido ambíguo (sem citação). */
+export const SAME_AMOUNT_EDIT_PREFIX = 'Vi que você mandou'
+
+export function sameAmountEditClarificationNotice(args: {
+  rawText: string
+  targetDescription: string
+  targetAmount: number
+  targetDirection: 'income' | 'expense'
+}): string {
+  const rawClean = (args.rawText ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  const fmt = Number(args.targetAmount).toFixed(2).replace('.', ',')
+  const tipoAtual = args.targetDirection === 'income' ? 'receita' : 'despesa'
+  const desc = (args.targetDescription ?? '').trim() || (args.targetDirection === 'income' ? 'Recebimento sem detalhe' : 'Gasto sem detalhe')
+  return `${SAME_AMOUNT_EDIT_PREFIX} _"${rawClean}"_ com o mesmo valor de *${desc}* (R$ ${fmt} · ${tipoAtual}). 💬\n\nÉ um lançamento novo de R$ ${fmt} ou você quer ajustar esse lançamento anterior?`
+}
+
 const NON_DEDUPABLE = [HONEST_FAILURE_NOTICE, CONSENT_HOLD_FAILURE_NOTICE]
 
 /**
@@ -122,6 +138,7 @@ export function isNonDedupableNotice(text: string): boolean {
   // idêntico; engolir por dedup deixaria o usuário sem resposta justamente na
   // segunda tentativa.
   if (t.startsWith(`${AMOUNT_UNANCHORED_TEXT_PREFIX} _"`) && t.includes('não vi o valor')) return true
+  if (t.startsWith(`${SAME_AMOUNT_EDIT_PREFIX} _"`) && t.includes('mesmo valor de *')) return true
   return t.startsWith(`${AMOUNT_UNANCHORED_PREFIX} _"`)
     && t.includes('não consegui confirmar o valor')
 }

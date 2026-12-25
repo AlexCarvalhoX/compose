@@ -1,5 +1,6 @@
-import type { ContextEnvelope } from './contextEnvelope.ts'
+import type { ContextEnvelope, NumberedEntry } from './contextEnvelope.ts'
 import { isQuoteInSource, type TurnAppOnlyRequest, type TurnPlan } from './turnResolver.ts'
+import { parseModelNumber } from '../../_shared/whatsapp/modelNumber.ts'
 import {
   APP_ONLY_EDIT_FIELDS,
   fieldLooksOutOfScope,
@@ -136,4 +137,46 @@ export function authorizeTurnPlan(
     decisionDiff,
     unresolvedFields,
   }
+}
+
+const MEDIA_SENTINEL_RX = /^\((?:áudio|audio|imagem|documento|vídeo|video)[^)]*\)$/i
+
+/**
+ * Trava factual pura (zero regex de palavras em português): impede mutação
+ * silenciosa de `direction` ou `description` quando uma mensagem SEM citação
+ * traz exatamente o mesmo valor de um lançamento recente já gravado.
+ *
+ * Contra-exemplos legítimos que passam direto (retornam `null`):
+ *   - "isso foi receita" (sem número);
+ *   - "é em 5x" (número 5 != valor, nem altera direction/description);
+ *   - "muda o valor pra 600" (troca amount para outro número);
+ *   - usuário cita o recibo (`quoted_target`), edita no WhatsApp (`native_edit`)
+ *     ou aponta mídia (`quoted_media`).
+ */
+export function detectAmbiguousSameAmountEdit(
+  plan: TurnPlan,
+  mutationPlan: TurnPlan | null,
+  envelope?: ContextEnvelope,
+  rawMessage?: string | null,
+): NumberedEntry | null {
+  if (plan.action !== 'editar' || !mutationPlan) return null
+  if (envelope?.quoted_target || envelope?.native_edit || envelope?.quoted_media) return null
+  const fields = mutationPlan.fields ?? {}
+  if (!fields.direction && !fields.description) return null
+  if (!Array.isArray(mutationPlan.targets) || mutationPlan.targets.length !== 1) return null
+  const target = envelope?.recent_entries.find((e) => e.index === mutationPlan.targets[0]) ?? null
+  if (!target || !(Number(target.amount) > 0)) return null
+  const msg = String(rawMessage ?? '').trim()
+  if (!msg || MEDIA_SENTINEL_RX.test(msg)) return null
+  const parsedNums = (msg.match(/\d+(?:[.,]\d+)*/g) ?? [])
+    .map((tok) => parseModelNumber(tok))
+    .filter((n): n is number => Number.isFinite(n) && n > 0)
+  if (!parsedNums.length) return null
+  const targetAmount = Number(target.amount)
+  const hasSameAmount = parsedNums.some((n) => Math.abs(n - targetAmount) < 0.005)
+  const hasOtherAmount = parsedNums.some((n) => Math.abs(n - targetAmount) >= 0.005)
+  if (!hasSameAmount || hasOtherAmount) return null
+  const editAmount = fields.amount ? parseModelNumber(String(fields.amount)) : NaN
+  if (Number.isFinite(editAmount) && editAmount > 0 && Math.abs(editAmount - targetAmount) >= 0.005) return null
+  return target
 }

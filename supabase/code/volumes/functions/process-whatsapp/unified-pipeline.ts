@@ -47,7 +47,7 @@ import {
 import { resolveTurn, quoteLooksLikeMoney, noAmountCoverageGaps } from './pipeline/turnResolver.ts'
 import { mapTurnPlanToIntent, planIsSafeToExecute } from './pipeline/turnExecutor.ts'
 import { commitTurnPlan } from './pipeline/turnCommitter.ts'
-import { authorizeTurnPlan } from './pipeline/turnPlanPolicy.ts'
+import { authorizeTurnPlan, detectAmbiguousSameAmountEdit } from './pipeline/turnPlanPolicy.ts'
 import { executeIntent } from './pipeline/execute/index.ts'
 import { renderAccessBlock, renderAccountExitReply, URLS, renderAppRedirect, renderQueryResult, renderStatusAck, renderTurnAppOnlyRedirect, withRenderCurrency } from './pipeline/render.ts'
 import { isAccountExitCapability, type AccountExitCapability } from '../_shared/whatsapp/turnContract.ts'
@@ -125,7 +125,7 @@ import {
 // Planos v9 / E3 — `chargeDynamicCreditsV3` removido: o turno é cobrado uma
 // única vez por `debit_units` (via `meterAiCost` em cada estágio).
 import { getTurnCostSummary } from '../_shared/aiCostMeter.ts'
-import { HONEST_FAILURE_NOTICE, editNothingChangedNotice, cardCreditUnprovenNotice, cancelTargetNotFoundNotice, amountUnanchoredNotice, coverageIncompleteNotice } from '../_shared/whatsapp/failureNotice.ts'
+import { HONEST_FAILURE_NOTICE, editNothingChangedNotice, cardCreditUnprovenNotice, cancelTargetNotFoundNotice, amountUnanchoredNotice, coverageIncompleteNotice, sameAmountEditClarificationNotice } from '../_shared/whatsapp/failureNotice.ts'
 import { isNeutralTitle, isGenericClassification } from '../_shared/whatsapp/neutralTitle.ts'
 import { createSeparateNoticeSlot } from '../_shared/whatsapp/separateNotice.ts'
 
@@ -1354,6 +1354,34 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
 
     const appOnlyReply = await resolveAppOnlyReply(authorization.appOnlyRequests as never, plan.reply)
 
+    // Trava factual (zero lista de palavras): mensagem sem citação que repete
+    // exatamente o valor de um lançamento recente nunca troca direção/título em
+    // silêncio ("505 Mamão" após "Recebido 505", "Recebido 225" após "225 aipim",
+    // "Recebido 110" 49 min após "Pix enviado 110").
+    const rawMsgForGuard = String(input.message_text || input.raw_message || '').trim()
+    const ambiguousSameAmountTarget = !answeredEditField
+      ? detectAmbiguousSameAmountEdit(plan, authorization.mutationPlan, envelope, rawMsgForGuard)
+      : null
+    if (ambiguousSameAmountTarget) {
+      console.warn('[same_amount_edit_clarification]', JSON.stringify({
+        trace_id: trace.trace_id,
+        target_id: ambiguousSameAmountTarget.id,
+        target_amount: ambiguousSameAmountTarget.amount,
+        target_direction: ambiguousSameAmountTarget.direction,
+        fields: Object.keys(authorization.mutationPlan?.fields ?? {}),
+      }))
+      memory.action = 'perguntar'
+      finalStatus = 'success'
+      finalStage = 'same_amount_edit_clarification'
+      reply = sameAmountEditClarificationNotice({
+        rawText: rawMsgForGuard,
+        targetDescription: ambiguousSameAmountTarget.description,
+        targetAmount: ambiguousSameAmountTarget.amount,
+        targetDirection: ambiguousSameAmountTarget.direction,
+      })
+      return output()
+    }
+
     // Edição declarada SEM campo, com termo interpretado: a IA entendeu o
     // sentido e devolve a decisão do destino a quem é dono dela — o usuário.
     if (plan.action === 'editar' && !authorization.mutationPlan && String(plan.edit_term ?? '').trim()) {
@@ -2546,7 +2574,7 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
           entry_refs: memory.entryRefs,
           before_state: memory.before,
           after_state: memory.after,
-          stop_reason: finalStatus === 'success' && finalStage !== 'plan_amount_unanchored' ? null : finalStage,
+          stop_reason: finalStatus === 'success' && finalStage !== 'plan_amount_unanchored' && finalStage !== 'same_amount_edit_clarification' ? null : finalStage,
 
         })
       }

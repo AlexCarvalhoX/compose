@@ -917,6 +917,24 @@ export function isAmountAnchored(
       }))
       return true
     }
+    // Caso simétrico (c1f33bbc): fonte com dígito exato ("88 reais") e citação
+    // por extenso ("oitenta e oito reais"). Comparação por token numérico inteiro
+    // impede "oito reais" (8) de casar dentro de "88 reais" (88).
+    if (!quoteDigits && spokenCandidates.length > 0) {
+      const numericTokensInSource = (sourceText.match(/\d+(?:[.,]\d+)*/g) ?? [])
+        .map((tok) => parseModelNumber(tok))
+        .filter((n): n is number => Number.isFinite(n) && n > 0)
+      const digitSourceMatch = spokenCandidates.find((v) =>
+        isAmountSpokenIn(quote, v)
+        && numericTokensInSource.some((n) => Math.abs(n - v) < 0.005)
+      )
+      if (digitSourceMatch != null) {
+        console.info('[amount_quote_anchored_by_digit_source]', JSON.stringify({
+          quote, amount: item.amount, digit_value: digitSourceMatch,
+        }))
+        return true
+      }
+    }
     console.warn('[amount_quote_not_in_source]', JSON.stringify({
       quote, amount: item.amount,
     }))
@@ -2700,6 +2718,15 @@ function validateTurnPlanInternal(
       const canVerify = !!String(sourceForTitle ?? '').trim()
       const objectSpanGrounded = spanNamesRealObject
         && (!canVerify || normText(sourceForTitle).includes(normText(objectSpan)))
+      // Achado 3: typo de 1 letra na cópia do `description_source_span` não
+      // apaga título que existe literalmente na fonte e nomeia objeto real.
+      const descCandidate = String(item.description ?? '').trim()
+      const descriptionGrounded = !modelNoDetail
+        && !!descCandidate
+        && spanNamesObject(descCandidate)
+        && canVerify
+        && normText(sourceForTitle).includes(normText(descCandidate))
+      const titleGrounded = objectSpanGrounded || descriptionGrounded
 
       if (spanNamesRealObject && !canVerify) {
         console.info('[title_source_unverifiable]', JSON.stringify({
@@ -2713,7 +2740,7 @@ function validateTurnPlanInternal(
       // Rótulo não derruba dinheiro provado, mas também não pode inventar o
       // objeto: sem span literal, o título contratual é neutro. Não há decisão
       // semântica do código — apenas validação da prova que o modelo declarou.
-      if (modelNoDetail || !objectSpanGrounded) {
+      if (modelNoDetail || !titleGrounded) {
         console.warn(modelNoDetail ? '[title_from_memory_blocked]' : '[title_not_in_source]', JSON.stringify({
           index: i,
           blocked: item.description,
@@ -2774,16 +2801,29 @@ function validateTurnPlanInternal(
       }
     }
     // Direção (I.24): receita exige citação literal; sem ela vale o padrão.
+    // Achado 1C: lançamento individual já gravado em `recent_entries` não é
+    // anúncio de lote — só falas anteriores sem valor de item gravado contam.
+    const oqForDir = source === 'text' && envelope ? findOpenQuestion(envelope) : null
+    const recordedAmounts = (envelope?.recent_entries ?? [])
+      .map((e) => Number(e.amount))
+      .filter((n) => Number.isFinite(n) && n > 0)
+    const dialogAnnouncementLines = (envelope?.recent_dialog ?? [])
+      .filter((d) => d.role === 'user')
+      .map((d) => String(d.content ?? ''))
+      .filter((text) => {
+        if (oqForDir && oqForDir.user_text && normText(text) === normText(oqForDir.user_text)) return true
+        const nums = (text.match(/\d+(?:[.,]\d+)*/g) ?? [])
+          .map((tok) => parseModelNumber(tok))
+          .filter((n): n is number => Number.isFinite(n) && n > 0)
+        return !nums.some((n) => recordedAmounts.some((amt) => Math.abs(amt - n) < 0.005))
+      })
     if (!isIncomeDirectionAnchored(
       item, rawMessage, provenReading,
       [
-        ...(envelope?.recent_dialog ?? []).filter((d) => d.role === 'user').map((d) => d.content),
+        ...dialogAnnouncementLines,
         // Move I.54: pergunta feita sobre um ÁUDIO guarda só "(áudio em anexo)"
         // no diálogo; a fala real ("Recebi o salário") mora na pergunta aberta.
-        ...(() => {
-          const oq = source === 'text' && envelope ? findOpenQuestion(envelope) : null
-          return oq ? [oq.user_text, oq.reading].filter((v): v is string => !!String(v ?? '').trim()) : []
-        })(),
+        ...(oqForDir ? [oqForDir.user_text, oqForDir.reading].filter((v): v is string => !!String(v ?? '').trim()) : []),
       ],
     )) {
       item.income_direction_unanchored = true
@@ -2859,7 +2899,15 @@ function validateTurnPlanInternal(
         }))
       }
     }
-    if (it?.__pre_anchored !== true && !amountFromLineSum && !isAmountAnchored(item, rawMessage, source, provenReading)) {
+    const oqForAmt = source === 'text' && !digitsOf(rawMessage) && envelope ? findOpenQuestion(envelope) : null
+    const allowOpenQuestionAmount = !!oqForAmt?.user_text && (
+      oqForAmt.stop_reason === 'same_amount_edit_clarification'
+      || (envelope?.recent_entries ?? []).some((e) => Math.abs(Number(e.amount) - Number(item.amount)) < 0.005)
+    )
+    const rawForAmountAnchor = allowOpenQuestionAmount
+      ? `${rawMessage}\n${oqForAmt!.user_text}`
+      : rawMessage
+    if (it?.__pre_anchored !== true && !amountFromLineSum && !isAmountAnchored(item, rawForAmountAnchor, source, provenReading)) {
       droppedNotAnchored++
       noteDiscard('amount_not_anchored', item)
       console.warn(
@@ -3039,6 +3087,19 @@ function validateTurnPlanInternal(
         workspace_id: fields.workspace,
         quote: fields.workspace_quote ?? null,
       }))
+    }
+  }
+
+  // Direção na edição (I.24): trocar lançamento para `income` exige citação
+  // literal na mensagem ou leitura atual — não herda fala antiga sem âncora.
+  if (action === 'editar' && fields.direction === 'income') {
+    const dirQuote = fields.direction_quote || String(raw.reasoning_quote ?? '')
+    if (!isIncomeDirectionAnchored({ direction: 'income', direction_quote: dirQuote }, rawMessage, reading)) {
+      console.warn('[edit_income_direction_unanchored]', JSON.stringify({
+        quote: dirQuote || null,
+        message: rawMessage.slice(0, 120),
+      }))
+      delete fields.direction
     }
   }
 

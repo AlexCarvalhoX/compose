@@ -85,6 +85,7 @@ export interface NumberedEntry {
   installment_count: number | null
   credit_card_id: string | null
   direction: 'expense' | 'income'
+  observation?: string | null
   /** IDs de todas as linhas da mesma operação (parcelas incluídas). */
   row_ids: string[]
   /**
@@ -388,6 +389,7 @@ export interface OpenQuestion {
   reading: string | null
   /** Fala literal do usuário no exato turno que abriu a pergunta (raw_text/transcript). */
   user_text: string | null
+  stop_reason?: string | null
 }
 
 const OPEN_QUESTION_WINDOW_MIN = 45
@@ -396,7 +398,7 @@ export function findOpenQuestion(env: ContextEnvelope): OpenQuestion | null {
   const previous = (env.turn_memory ?? [])[0]
   if (!previous) return null
   const perguntou = previous.action === 'perguntar'
-    || /clarification|edit_field_question|card_question|question|plan_amount_unanchored/i.test(String(previous.stop_reason ?? ''))
+    || /clarification|edit_field_question|card_question|question|plan_amount_unanchored|same_amount_edit_clarification/i.test(String(previous.stop_reason ?? ''))
   if (!perguntou) return null
 
   const askedAt = Date.parse(String(previous.created_at ?? ''))
@@ -426,6 +428,7 @@ export function findOpenQuestion(env: ContextEnvelope): OpenQuestion | null {
     source: (previous.source ?? 'text') as 'text' | 'audio' | 'image',
     reading,
     user_text: userText,
+    stop_reason: previous.stop_reason ? String(previous.stop_reason) : null,
   }
 }
 
@@ -526,7 +529,7 @@ export async function buildContextEnvelope(args: {
     const openTo = shiftIsoDate(openToday, OPEN_WINDOW_FUTURE_DAYS)
     const pagarQueryBase = supabase
       .from('contas_pagar')
-      .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_pagamento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id, credit_card_id')
+      .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_pagamento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id, credit_card_id, observacoes')
       .in('organization_id', recentOrgIds)
       .gte('created_at', sinceIso)
     const pagarQuery = (asOfIsoValid ? pagarQueryBase.lt('created_at', asOfIsoValid) : pagarQueryBase)
@@ -534,7 +537,7 @@ export async function buildContextEnvelope(args: {
       .limit(RECENT_LIMIT)
     const receberQueryBase = supabase
       .from('contas_receber')
-      .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_recebimento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id')
+      .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_recebimento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id, observacoes')
       .in('organization_id', recentOrgIds)
       .gte('created_at', sinceIso)
     const receberQuery = (asOfIsoValid ? receberQueryBase.lt('created_at', asOfIsoValid) : receberQueryBase)
@@ -572,7 +575,7 @@ export async function buildContextEnvelope(args: {
       // Compra no cartão não se baixa sozinha (I.36): fica fora dos pendentes.
       supabase
         .from('contas_pagar')
-        .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_pagamento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id, credit_card_id')
+        .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_pagamento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id, credit_card_id, observacoes')
         .in('organization_id', recentOrgIds)
         .in('status', OPEN_STATUSES)
         .is('credit_card_id', null)
@@ -583,7 +586,7 @@ export async function buildContextEnvelope(args: {
       // `contas_receber` não tem credit_card_id (guard query-columns-exist).
       supabase
         .from('contas_receber')
-        .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_recebimento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id')
+        .select('id, organization_id, descricao, valor, categoria, subcategoria, status, data_vencimento, data_recebimento, created_at, updated_at, source_message_id, origin_transaction_id, recurrence_group_id, parcela_atual, total_parcelas, user_id, observacoes')
         .in('organization_id', recentOrgIds)
         .in('status', OPEN_STATUSES)
         .gte('data_vencimento', openFrom)
@@ -756,6 +759,7 @@ export async function buildContextEnvelope(args: {
         installment_count: r.total_parcelas ?? null,
         credit_card_id: table === 'contas_pagar' ? (r.credit_card_id ?? null) : null,
         direction: table === 'contas_pagar' ? 'expense' : 'income',
+        observation: typeof r.observacoes === 'string' && r.observacoes.trim() ? r.observacoes.trim() : null,
         row_ids: [r.id],
       })
     }
@@ -1385,9 +1389,11 @@ export function renderEnvelopeParts(
         : `${e.status ?? '—'}${venc ? ` — vence ${venc}${atrasado ? ' (em atraso)' : ''}` : ''}`
       // I.22b: há quanto tempo o lançamento foi GRAVADO é fato — sem ele a IA
       // não distinguia "120 Mamão" 7s depois de "Recebido 120" de um gasto novo.
+      const obsClean = e.observation ? e.observation.replace(/\s+/g, ' ').trim() : ''
+      const obs = obsClean ? ` — obs: "${obsClean.length > 80 ? `${obsClean.slice(0, 80)}…` : obsClean}"` : ''
       const gravado = e.created_at ? registeredAgo(e.created_at) : ''
       lines.push(
-        `${e.index}. ${e.description || '—'} — R$ ${e.amount.toFixed(2)} — ${cat} — ${tipo} — ${statusAndDate}${parcelas}${card}${espaco}${gravado ? ` — gravado ${gravado}` : ''}`,
+        `${e.index}. ${e.description || '—'} — R$ ${e.amount.toFixed(2)} — ${cat} — ${tipo} — ${statusAndDate}${parcelas}${card}${espaco}${obs}${gravado ? ` — gravado ${gravado}` : ''}`,
       )
       const abertas = e.open_installments ?? []
       if (abertas.length > 1) {
@@ -1405,7 +1411,7 @@ export function renderEnvelopeParts(
         ...lines,
         '</LANCAMENTOS_RECENTES>',
         'Estes números são a referência para cancelar/editar por índice. "Cancela 3, 4 - 5 e 6" = alvos [3,4,5,6] desta lista.',
-        'Mensagem curta logo depois de um recibo quase sempre fala DESTE item 1 — inclusive "é em 5x", "foi no crédito", "muda a categoria". Nesse caso é edição, não lançamento novo.',
+        'Mensagem curta SEM VALOR próprio logo depois de um recibo ("é em 5x", "foi no crédito", "muda a categoria", "isso foi receita") edita o item 1. Mensagem com valor próprio é lançamento novo — salvo se repetir valor gravado há poucos segundos sem citar o recibo e ficar ambíguo entre novo lançamento e complemento/troca de tipo daquele item (nesse caso, ask_clarification).',
       ].join('\n'),
     )
   }

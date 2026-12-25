@@ -132,7 +132,7 @@ export function effectiveExpiry(org: SubscriptionOrg): Date | null {
 
 export function isLifetime(org: SubscriptionOrg): boolean {
   const expiry = effectiveExpiry(org);
-  return expiry !== null && expiry.getFullYear() >= LIFETIME_YEAR;
+  return expiry !== null && expiry.getUTCFullYear() >= LIFETIME_YEAR;
 }
 
 /** Dias inteiros até o vencimento (negativo = já venceu). `null` sem data. */

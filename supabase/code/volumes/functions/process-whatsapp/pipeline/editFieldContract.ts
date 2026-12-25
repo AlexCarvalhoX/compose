@@ -103,7 +103,7 @@ export function normalizeEditFieldContract(
       })
       continue
     }
-    if (key === 'subcategory_id' || key === 'catalog_label' || key === 'card_credit_quote') {
+    if (key === 'subcategory_id' || key === 'catalog_label' || key === 'card_credit_quote' || key === 'direction_quote') {
       continue
     }
 
