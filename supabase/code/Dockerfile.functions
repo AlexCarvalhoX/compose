@@ -1,0 +1,5 @@
+FROM supabase/edge-runtime:v1.71.2
+# Copia as Edge Functions direto na imagem para eliminar o bug de stale bind-mount
+# inode do Dokploy (rm -rf .../code + git clone sem --force-recreate deixava
+# /home/deno/functions vazio com Links: 0 e HTTP 500 em todas as funções).
+COPY ./volumes/functions /home/deno/functions
