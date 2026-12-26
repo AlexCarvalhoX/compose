@@ -1,0 +1,7 @@
+# Overlay opcional para sistemas SSR sem Edge Functions (ex.: Achei).
+# Economia adicional típica: ~560–820 MiB RAM/stack.
+# Combine com docker-compose.lean.yml em COMPOSE_FILE no Dokploy.
+
+services:
+  functions:
+    profiles: ["functions"]

@@ -1,0 +1,26 @@
+# Overlay de PERFIL ENXUTO reutilizável para qualquer Supabase self-hosted no Dokploy.
+# Economia típica: ~850–900 MiB RAM/stack (remove analytics/Logflare, vector, studio e meta).
+#
+# Uso na aba Environment do Dokploy:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.pg17.yml:docker-compose.lean.yml
+#
+# Para sistemas SSR sem Edge Functions (ex.: Achei), adicione também no-functions:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.pg17.yml:docker-compose.lean.yml:docker-compose.no-functions.yml
+#
+# Para voltar ao perfil completo, remova os overlays de COMPOSE_FILE e clique em Deploy.
+# Os dados persistentes ficam fora de code/ (/etc/dokploy/persistent/<sistema>-<ambiente>/).
+
+services:
+  analytics:
+    profiles: ["full"]
+  vector:
+    profiles: ["full"]
+  studio:
+    profiles: ["full"]
+  meta:
+    profiles: ["full"]
+
+  kong:
+    depends_on: !reset
+      db:
+        condition: service_healthy
