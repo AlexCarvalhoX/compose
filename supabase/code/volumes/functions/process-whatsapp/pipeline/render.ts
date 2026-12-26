@@ -2787,15 +2787,33 @@ function renderQueryBody(
         ? `em ${data.period_label ?? 'este mês'}`
         : (data.period === 'day' ? (String(data.period_label ?? '').startsWith('hoje') ? `${data.period_label}` : `em ${data.period_label}`) : `de ${data.period_label}`)
 
-      // I.11c + I.58: um ou vários recortes, UM formatador (recorte = lista).
+      // I.11c + I.58 + I.74: leitura leve com respiro, negrito nos valores,
+      // resumo por subcategoria + top 3 em categorias grandes (> 8) e Magic
+      // Link seguro (`mode: 'report'`, Move I.12).
       if (Array.isArray(data.focuses) && data.focuses.length > 0) {
         const ITEMS_PER_FOCUS = data.detailed ? 20 : 8
         const focuses = data.focuses as Array<any>
+        const winHeader = String(data.period_label ?? 'este mês')
+        const magicLink: string | null = data.magic_link_url ?? null
         const blocks: string[] = []
+        const fmtSub = (cat: string, sub: string | null | undefined) => {
+          if (!sub) return 'Geral'
+          const k = `${cat}:${String(sub).toLowerCase()}`
+          return opts?.subcategoryLabels?.[k] ?? humanizeTaxonomyLabel(String(sub)) ?? String(sub)
+        }
+        const fmtItem = (it: any, showCard: boolean) => {
+          const d = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(it.date ?? ''))
+          const parc = Number(it.installments || 1) > 1
+            ? ` (${it.installments}× ${brl(Number(it.amount || 0) / Number(it.installments))})`
+            : ''
+          const card = showCard && it.card ? ` · ${it.card}` : ''
+          return `• ${d ? `${d[3]}/${d[2]} ` : ''}${it.description} — *${brl(Number(it.amount || 0))}*${parc}${card}`
+        }
+
         for (const f of focuses) {
           const subKey = `${f.focus_category}:${String(f.focus_subcategory ?? '').toLowerCase()}`
           const nome = f.focus_subcategory
-            ? (opts?.subcategoryLabels?.[subKey] ?? String(f.focus_subcategory))
+            ? (opts?.subcategoryLabels?.[subKey] ?? humanizeTaxonomyLabel(String(f.focus_subcategory)) ?? String(f.focus_subcategory))
             : humanCat(String(f.focus_category))
           if (!f.entries) {
             blocks.push(focuses.length === 1
@@ -2803,25 +2821,64 @@ function renderQueryBody(
               : `📊 *${nome}* — nada lançado ${winLabel}`)
             continue
           }
-          const lines = [`📊 *${nome}* ${winLabel} — *${brl(Number(f.total || 0))}* em ${f.entries} lançamento${f.entries === 1 ? '' : 's'}`]
-          for (const it of (f.items as Array<any>).slice(0, ITEMS_PER_FOCUS)) {
-            const d = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(it.date ?? ''))
-            const parc = Number(it.installments || 1) > 1
-              ? ` (${it.installments}× ${brl(Number(it.amount || 0) / Number(it.installments))})`
-              : ''
-            const card = it.card ? ` · ${it.card}` : ''
-            lines.push(`· ${d ? `${d[3]}/${d[2]} ` : ''}${it.description} — ${brl(Number(it.amount || 0))}${parc}${card}`)
-          }
-          if (f.items.length > ITEMS_PER_FOCUS) {
-            lines.push(`_+${f.items.length - ITEMS_PER_FOCUS} no app, em Transações_`)
-          }
+
+          const metaParts = [`${f.entries} lançamento${f.entries === 1 ? '' : 's'}`]
           if (focuses.length === 1 && data.pct != null && Number(data.total) > 0) {
-            lines.push('', `_Fatia do mês: ${data.pct}% de ${brl(Number(data.total))} (compras feitas no mês)_`)
+            metaParts.push(`${data.pct}% do mês · compras feitas no mês`)
           }
+          const lines: string[] = [
+            `📊 *${nome}* · ${winHeader}`,
+            `*${brl(Number(f.total || 0))}* _(${metaParts.join(' · ')})_`,
+          ]
           const prev = Number(data.previous_total ?? 0)
           if (focuses.length === 1 && prev > 0) {
             const diff = Number(f.total || 0) - prev
-            lines.push(`_Mês passado: ${brl(prev)} — ${brl(Math.abs(diff))} ${diff > 0 ? 'a mais' : 'a menos'} agora_`)
+            lines.push(`${diff <= 0 ? '📉' : '📈'} ${brl(Math.abs(diff))} ${diff > 0 ? 'a mais' : 'a menos'} que o mês passado`)
+          }
+
+          const bySub = Array.isArray(f.by_subcategory) ? f.by_subcategory as Array<{ subcategory: string | null; total: number; count: number }> : []
+          const useSummary = !f.focus_subcategory && !data.detailed && Number(f.entries) > 8 && bySub.length > 0
+
+          if (useSummary) {
+            lines.push('', '*Por subcategoria*')
+            const topSubs = bySub.slice(0, 5)
+            for (const s of topSubs) {
+              lines.push(`• ${fmtSub(String(f.focus_category), s.subcategory)} — *${brl(Number(s.total || 0))}* _(${s.count})_`)
+            }
+            if (bySub.length > 5) {
+              const rest = bySub.slice(5)
+              const restTotal = rest.reduce((acc, r) => acc + Number(r.total || 0), 0)
+              lines.push(`• Outras ${rest.length} — *${brl(restTotal)}*`)
+            }
+            const topItems = Array.isArray(f.top_items) && f.top_items.length > 0
+              ? f.top_items as Array<any>
+              : (f.items as Array<any>).slice().sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 3)
+            if (topItems.length > 0) {
+              const distinctCards = new Set(topItems.map((it) => String(it.card ?? '').trim()).filter(Boolean))
+              const showCard = distinctCards.size > 1
+              lines.push('', '*Maiores gastos*')
+              for (const it of topItems) lines.push(fmtItem(it, showCard))
+            }
+          } else {
+            const shownItems = (f.items as Array<any>).slice(0, ITEMS_PER_FOCUS)
+            const distinctCards = new Set(shownItems.map((it) => String(it.card ?? '').trim()).filter(Boolean))
+            const showCard = distinctCards.size > 1
+            lines.push('')
+            for (const it of shownItems) lines.push(fmtItem(it, showCard))
+            if (distinctCards.size === 1) {
+              lines.push(`_Cartão: ${[...distinctCards][0]}_`)
+            }
+          }
+
+          if (focuses.length === 1 && magicLink) {
+            lines.push(
+              '',
+              `👉 *Ver os ${f.entries} lançamentos e baixar PDF:*`,
+              magicLink,
+              '_(link seguro válido por 20 min)_',
+            )
+          } else if (!useSummary && f.items.length > ITEMS_PER_FOCUS) {
+            lines.push('', `_+${f.items.length - ITEMS_PER_FOCUS} no app, em Transações_`)
           }
           blocks.push(lines.join('\n'))
         }

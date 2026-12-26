@@ -418,7 +418,8 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
       }
       const data = await readWindow(win.start, win.endExclusive)
       const toItems = (rows: any[]) => rows
-        .sort((x, y) => spendDateOf(x).localeCompare(spendDateOf(y)))
+        .slice()
+        .sort((x, y) => spendDateOf(y).localeCompare(spendDateOf(x)))
         .map((r) => ({
           description: r.descricao || 'sem descrição',
           amount: Number(r.purchase_total || 0),
@@ -427,6 +428,12 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
           card: r.credit_cards?.name ?? null,
         }))
       const sumOf = (rows: any[]) => rows.reduce((s, r) => s + Number(r.purchase_total || 0), 0)
+      const lastInclusiveDay = (endEx: string) => {
+        const d = new Date(`${endEx.slice(0, 10)}T12:00:00Z`)
+        if (Number.isNaN(d.getTime())) return endEx.slice(0, 10)
+        d.setUTCDate(d.getUTCDate() - 1)
+        return d.toISOString().slice(0, 10)
+      }
       const matchesFocus = (f: { category?: string; subcategory?: string | null }) => (r: any) =>
         norm(String(r.categoria ?? '')) === norm(String(f.category)) &&
         (!f.subcategory || norm(String(r.subcategoria ?? '')) === norm(String(f.subcategory)))
@@ -444,12 +451,31 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
       if (wanted.length > 0) {
         const focuses = wanted.map((f) => {
           const rows = data.filter(matchesFocus(f))
+          const items = toItems(rows)
+          const subMap = new Map<string, { subcategory: string | null; total: number; count: number }>()
+          if (!f.subcategory) {
+            for (const r of rows) {
+              const rawSub = String(r.subcategoria ?? '').trim()
+              const key = norm(rawSub) || '__geral__'
+              const cur = subMap.get(key) ?? { subcategory: rawSub || null, total: 0, count: 0 }
+              cur.total += Number(r.purchase_total || 0)
+              cur.count += 1
+              subMap.set(key, cur)
+            }
+          }
+          const by_subcategory = [...subMap.values()].sort((a, b) => b.total - a.total)
+          const top_items = items
+            .slice()
+            .sort((a, b) => b.amount - a.amount)
+            .slice(0, 3)
           return {
             focus_category: String(f.category),
             focus_subcategory: f.subcategory ? String(f.subcategory) : null,
             total: sumOf(rows),
             entries: rows.length,
-            items: toItems(rows),
+            items,
+            by_subcategory,
+            top_items,
           }
         })
         const monthTotal = sumOf(data)
@@ -461,9 +487,69 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
           const prev = await readWindow(`${pm}-01`, win.start)
           previousTotal = sumOf(prev.filter(matchesFocus(wanted[0])))
         }
+
+        // Move I.74: reaproveita o Magic Link seguro (`mode: 'report'`, Move I.12)
+        // para categoria/subcategoria com > 8 lançamentos ou pedido detalhado.
+        let magic_link_url: string | null = null
+        let magic_link_expires_at: string | null = null
+        const primaryFocus = focuses.length === 1 ? focuses[0] : null
+        const wantsCategoryReport = !!primaryFocus && (primaryFocus.entries > 8 || (filtersB.detailed === true && primaryFocus.entries > 0))
+        const reportPhone = String((input as any).phone ?? '').trim()
+        if (wantsCategoryReport && reportPhone && (input as any).user_id) {
+          try {
+            const nowIso = new Date().toISOString()
+            const session = await createWhatsappReviewSession({
+              supabase,
+              organizationId: organization_id,
+              userId: String((input as any).user_id),
+              phone: reportPhone,
+              source: 'report',
+              targetKey: `report:cat:${win.period}:${win.start}:${win.endExclusive}:${primaryFocus.focus_category}:${primaryFocus.focus_subcategory ?? ''}`,
+              draft: {
+                draft_id: `report_cat_${Date.now()}`,
+                source: 'text',
+                status: 'draft',
+                mode: 'report',
+                created_at: nowIso,
+                updated_at: nowIso,
+                assumptions: { installment_value_mode: 'total' },
+                review_reason: 'report',
+                report: {
+                  period: win.period,
+                  from: win.start,
+                  to: lastInclusiveDay(win.endExclusive),
+                  to_exclusive: win.endExclusive,
+                  tipo: 'despesa',
+                  total_count: primaryFocus.entries,
+                  total_expenses: primaryFocus.total,
+                  total_incomes: 0,
+                  balance: -primaryFocus.total,
+                  focus_category: primaryFocus.focus_category,
+                  focus_subcategory: primaryFocus.focus_subcategory,
+                  focus_label: null,
+                  date_basis: 'spend',
+                },
+                items: [],
+                summary: {
+                  count: primaryFocus.entries,
+                  expense_count: primaryFocus.entries,
+                  income_count: 0,
+                  total_expense_amount: primaryFocus.total,
+                  total_income_amount: 0,
+                },
+              },
+            })
+            magic_link_url = session.url
+            magic_link_expires_at = session.expiresAt ?? null
+          } catch (err) {
+            console.warn('[v3_category_report_link_failed]', String((err as Error)?.message || err))
+          }
+        }
+
         console.info('[v3_query_topic_handled]', JSON.stringify({
           topic: 'category_breakdown', month, period: win.period, focuses: focuses.length,
           entries: focuses.reduce((s, f) => s + f.entries, 0),
+          magic_link: !!magic_link_url,
         }))
         return {
           ok: true,
@@ -479,6 +565,8 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
               : null,
             previous_total: previousTotal,
             detailed: filtersB.detailed === true,
+            magic_link_url,
+            magic_link_expires_at,
             empty: focuses.every((f) => f.entries === 0),
           },
         }

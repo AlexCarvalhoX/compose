@@ -82,11 +82,16 @@ export type ReviewBatchDraft = {
     period: 'day' | 'month' | 'range' | 'all' | null
     from: string | null
     to: string | null
+    to_exclusive?: string | null
     tipo: 'despesa' | 'receita' | null
     total_count: number
     total_expenses: number
     total_incomes: number
     balance: number
+    focus_category?: string | null
+    focus_subcategory?: string | null
+    focus_label?: string | null
+    date_basis?: 'spend' | 'due' | null
   } | null
   items: ReviewBatchItem[]
 
