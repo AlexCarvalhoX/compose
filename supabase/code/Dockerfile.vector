@@ -1,0 +1,2 @@
+FROM timberio/vector:0.53.0-alpine
+COPY ./volumes/logs/vector.yml /etc/vector/vector.yml

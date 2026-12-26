@@ -2527,10 +2527,12 @@ function renderQueryBody(
           '_E se quiser ver outro mês, é só me pedir — ex: "gastos de outubro"._',
         ].join('\n')
       }
+      const humanCatE = (slug: string) =>
+        opts?.categoryLabels?.[slug] ?? (humanizeTaxonomyLabel(slug) || slug)
       const top = Object.entries(data.byCategory ?? {})
         .sort((a: any, b: any) => b[1] - a[1])
         .slice(0, 5)
-        .map(([cat, val]: any) => `· ${cat} — *${brl(val)}*`)
+        .map(([cat, val]: any) => `· ${humanCatE(String(cat))} — *${brl(val)}*`)
         .join('\n')
       return [
         scopedE ? `📊 *Seus gastos — ${data.period_label}*` : '📊 *Seus gastos do mês*',
@@ -2728,6 +2730,10 @@ function renderQueryBody(
         lines.push(`💳 Faturas: *${brl(data.faturas_total)}*`)
       }
 
+      const humanCatMS = (slug: string) =>
+        opts?.categoryLabels?.[slug] ?? (humanizeTaxonomyLabel(slug) || slug)
+      const humanSubMS = (cat: string, sub: string) =>
+        opts?.subcategoryLabels?.[`${cat}:${sub.toLowerCase()}`] ?? (humanizeTaxonomyLabel(sub) || sub)
       // Detalhe pedido é detalhe entregue: lançamento por lançamento.
       const detalhes = (data.detalhes ?? []) as Array<{
         direction: string; description: string; amount: number
@@ -2736,7 +2742,8 @@ function renderQueryBody(
       if (data.detailed && detalhes.length > 0) {
         lines.push('', '*Lançamento por lançamento:*')
         for (const d of detalhes.slice(0, 15)) {
-          const path = d.subcategory ? `${d.category} › ${d.subcategory}` : d.category
+          const catLbl = humanCatMS(d.category)
+          const path = d.subcategory ? `${catLbl} › ${humanSubMS(d.category, d.subcategory)}` : catLbl
           lines.push(`${d.direction === 'income' ? '💰' : '💸'} ${d.description} — *${brl(d.amount)}*`)
           lines.push(`   _${path}_`)
         }
@@ -2749,7 +2756,7 @@ function renderQueryBody(
       if (top.length > 0 && !(data.detailed && detalhes.length > 0)) {
         lines.push('', '*Onde o dinheiro foi:*')
         for (const t of top) {
-          lines.push(`· ${t.category} — *${brl(t.total)}* _(${t.pct}%)_`)
+          lines.push(`· ${humanCatMS(t.category)} — *${brl(t.total)}* _(${t.pct}%)_`)
         }
       }
       lines.push('', isDay
@@ -2771,7 +2778,7 @@ function renderQueryBody(
 
       // I.11c + I.58: um ou vários recortes, UM formatador (recorte = lista).
       if (Array.isArray(data.focuses) && data.focuses.length > 0) {
-        const ITEMS_PER_FOCUS = 8
+        const ITEMS_PER_FOCUS = data.detailed ? 20 : 8
         const focuses = data.focuses as Array<any>
         const blocks: string[] = []
         for (const f of focuses) {
@@ -3245,19 +3252,22 @@ function renderQueryBody(
       ]
 
       // Observações: só as que os números sustentam. Máximo 3.
+      const humanCatER = (slug: string) =>
+        opts?.categoryLabels?.[slug] ?? (humanizeTaxonomyLabel(slug) || slug)
       const notes: string[] = []
       const top = (data.top_categorias ?? []) as Array<{ category: string; total: number; pct: number }>
       if (top.length > 0 && top[0].pct >= 30) {
-        notes.push(`*${top[0].category}* concentra *${top[0].pct}%* do que saiu (${brl(top[0].total)}).`)
+        notes.push(`*${humanCatER(top[0].category)}* concentra *${top[0].pct}%* do que saiu (${brl(top[0].total)}).`)
       } else if (top.length > 0) {
-        notes.push(`Seu gasto tá bem distribuído — o maior bloco é *${top[0].category}* com ${top[0].pct}%.`)
+        notes.push(`Seu gasto tá bem distribuído — o maior bloco é *${humanCatER(top[0].category)}* com ${top[0].pct}%.`)
       }
       const alerts = (data.budget_alerts ?? []) as Array<{ category: string; limit: number; spent: number; pct: number }>
       if (alerts.length > 0) {
         const a = alerts[0]
+        const alertCat = humanCatER(a.category)
         notes.push(a.pct >= 100
-          ? `O orçamento de *${a.category}* já passou do teto: ${brl(a.spent)} de ${brl(a.limit)}.`
-          : `*${a.category}* já usou *${a.pct}%* do orçamento (${brl(a.spent)} de ${brl(a.limit)}).`)
+          ? `O orçamento de *${alertCat}* já passou do teto: ${brl(a.spent)} de ${brl(a.limit)}.`
+          : `*${alertCat}* já usou *${a.pct}%* do orçamento (${brl(a.spent)} de ${brl(a.limit)}).`)
       }
       const maior = data.maior_gasto as { description: string; amount: number } | null
       if (maior && Number(data.despesas ?? 0) > 0 && maior.amount / Number(data.despesas) >= 0.25) {
@@ -3279,7 +3289,7 @@ function renderQueryBody(
       const passo = semCat > 0
         ? 'Quer começar pelos que ficaram sem categoria? É só me dizer.'
         : (top.length > 0
-          ? `Quer que eu abra *${top[0].category}* item por item?`
+          ? `Quer que eu abra *${humanCatER(top[0].category)}* item por item?`
           : 'Quer que eu abra por categoria?')
       lines.push('', `_${passo}_`)
       return lines.join('\n')

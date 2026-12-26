@@ -117,7 +117,7 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
     income_month: 'receita', expenses_month: 'despesa', month_summary: null, cashflow: null,
   }
   const filtersAny = (intent.filters || {}) as Record<string, unknown>
-  if (filtersAny.detailed === true && intent.topic in monthTopicsTipo) {
+  if (filtersAny.detailed === true && intent.topic in monthTopicsTipo && !filtersAny.focus_category && !Array.isArray(filtersAny.focuses)) {
     const tipo = monthTopicsTipo[intent.topic as string]
     const month = /^\d{4}-\d{2}$/.test(String(filtersAny.month ?? ''))
       ? String(filtersAny.month)
@@ -210,13 +210,15 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
 
     case 'expenses_month': {
       const winE = resolveQueryWindow(intent.filters as Record<string, unknown>)
-      const { data } = await supabase
+      const { data, error: expError } = await fetchAllRows<any>(() => supabase
         .from('contas_pagar')
-        .select('valor, categoria, status')
+        .select('id, valor, categoria, status')
         .eq('organization_id', organization_id)
         .neq('status', 'cancelado')
         .gte('data_vencimento', winE.start)
         .lt('data_vencimento', winE.endExclusive)
+        .order('id', { ascending: true }))
+      if (expError) throw new Error(`query_failed:expenses_month:${expError.message}`)
       const total = (data ?? []).reduce((s: number, r: any) => s + Number(r.valor), 0)
       const byCategory: Record<string, number> = {}
       for (const r of data ?? []) {
@@ -474,7 +476,7 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
 
     case 'budget': {
       const monthYear = todayISO().slice(0, 7)
-      const targetCategoryRaw = (intent.filters?.category as string | undefined)?.toLowerCase().trim()
+      const targetCategoryRaw = String(intent.filters?.category ?? intent.filters?.focus_category ?? '').toLowerCase().trim() || undefined
 
       const { data: budgets } = await supabase
         .from('budgets')
@@ -578,7 +580,7 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
     //      usuário ("aluguel") já é interpretado como escolha de subcategoria.
     case 'subcategories_list': {
       const filters = (intent.filters || {}) as Record<string, unknown>
-      const requestedCategoryRaw = String(filters.category ?? '').trim()
+      const requestedCategoryRaw = String(filters.category ?? filters.focus_category ?? '').trim()
 
       // Carrega contexto do org (mesma chamada usada em todos handlers que precisam
       // de categorias dinâmicas — evita hardcoded list).
@@ -1131,6 +1133,10 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
       // Move I.11b: dia, intervalo ou mês — o recorte vem do plano (trace
       // 5a2112d7: range 25/10 virou o mês inteiro).
       const winMS = resolveQueryWindow(filtersMS)
+      // Move I.71: se chegar foco por chamada direta, delega para category_breakdown.
+      if (filtersMS.focus_category || (Array.isArray(filtersMS.focuses) && filtersMS.focuses.length > 0)) {
+        return executeInteraction(input, { ...(intent as any), topic: 'category_breakdown' } as Intent)
+      }
       const month = winMS.month
       const isDay = winMS.period === 'day'
       const detailed = filtersMS.detailed === true

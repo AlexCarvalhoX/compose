@@ -284,10 +284,16 @@ export function mapTurnPlanToIntent(
         .map((id) => ({ id, entry: lookup(id) }))
         .filter((f) => !!f.entry)
         .map((f) => ({ catalog_id: f.id, category: f.entry!.category, subcategory: f.entry!.subcategory || null }))
+      // I.71: se a IA já escolheu foco no catálogo, o executor abre o recorte
+      // (`category_breakdown`) em vez de ignorar o filtro em `expenses_month`/`month_summary`.
+      const hasFocus = Boolean(focus) || focuses.length > 0
+      const resolvedTopic = (plan.query_topic === 'expenses_month' || plan.query_topic === 'month_summary') && hasFocus
+        ? 'category_breakdown'
+        : plan.query_topic
       return {
         intent: {
           type: 'query',
-          topic: plan.query_topic,
+          topic: resolvedTopic,
           // Recorte e nível de detalhe vêm da própria frase (NLP), nunca de
           // lista de palavras no código: "resumo de hoje com detalhes".
           filters: {

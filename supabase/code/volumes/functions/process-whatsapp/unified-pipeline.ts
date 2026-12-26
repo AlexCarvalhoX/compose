@@ -2398,7 +2398,6 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
               }
               const answer = renderQueryResult(String(executed.data?.topic ?? plan.query_topic), executed.data, {
                 userName: input.user_name,
-                lead: sData?.advice_text ? undefined : (plan.query_reply?.trim() || undefined),
                 categoryLabels: envelope.category_labels,
                 subcategoryLabels: envelope.subcategory_labels,
               })
@@ -2502,11 +2501,11 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
         })
         if (advice) qData.advice_text = advice
       }
-      // A voz é da Axia; os números são do sistema. Sem `reply`, o recibo é
-      // exatamente o de sempre (critério de aceite do plano mestre).
+      // I.71: os números já saem nesta mesma mensagem; não prefixa `plan.reply`
+      // pré-leitura ("Vou conferir... Só um momento!"). `plan.reply` segue
+      // vivo em `help`/conversa e em `readFailureReply(plan.reply)`.
       reply = renderQueryResult(String(executed.data?.topic ?? plan.query_topic), executed.data, {
         userName: input.user_name,
-        lead: qData?.advice_text ? undefined : (plan.reply?.trim() || undefined),
         categoryLabels: envelope.category_labels,
         subcategoryLabels: envelope.subcategory_labels,
       })
