@@ -32,6 +32,7 @@ type ApiResponse = {
   recovery_action?: RecoveryAction
   session?: {
     id: string
+    organization_id?: string
     status: string
     expires_at: string
     source: string
@@ -181,6 +182,7 @@ Deno.serve(async (req) => {
       return ok({
         session: {
           id: session.session_id,
+          organization_id: session.organization_id,
           status: session.status,
           expires_at: session.expires_at,
           source: session.source,
