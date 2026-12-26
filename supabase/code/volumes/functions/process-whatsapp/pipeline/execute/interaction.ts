@@ -280,23 +280,43 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
       const month = winI.month
       const start = winI.start
       const nextMonth = winI.endExclusive
-      const { data } = await supabase
+      const { data, error: incError } = await fetchAllRows<any>(() => supabase
         .from('contas_receber')
-        .select('descricao, valor, data_recebimento, status')
+        .select('id, descricao, valor, data_recebimento, data_vencimento, status, categoria, subcategoria')
         .eq('organization_id', organization_id)
         .neq('status', 'cancelado')
-        .gte('data_recebimento', start)
-        .lt('data_recebimento', nextMonth)
-        .order('data_recebimento', { ascending: true })
-      const rows = (data ?? []) as Array<{ descricao: string; valor: number; data_recebimento: string; status: string }>
+        .or(`and(data_recebimento.not.is.null,data_recebimento.gte.${start},data_recebimento.lt.${nextMonth}),and(data_recebimento.is.null,data_vencimento.gte.${start},data_vencimento.lt.${nextMonth})`)
+        .order('id', { ascending: true }))
+      if (incError) throw new Error(`query_failed:income_month:${incError.message}`)
+      const focusFromArray = Array.isArray(filtersI.focuses) && filtersI.focuses.length > 0
+        ? (filtersI.focuses[0] as { category?: string; subcategory?: string | null })
+        : null
+      const focusCatI = filtersI.focus_category
+        ? String(filtersI.focus_category)
+        : (focusFromArray?.category ? String(focusFromArray.category) : null)
+      const focusSubI = filtersI.focus_subcategory
+        ? String(filtersI.focus_subcategory)
+        : (focusFromArray?.subcategory ? String(focusFromArray.subcategory) : null)
+      const allRows = (data ?? []) as Array<{
+        id: string; descricao: string; valor: number
+        data_recebimento: string | null; data_vencimento: string
+        status: string; categoria: string | null; subcategoria: string | null
+      }>
+      const rows = (focusCatI
+        ? allRows.filter((r) =>
+          norm(String(r.categoria ?? '')) === norm(focusCatI) &&
+          (!focusSubI || norm(String(r.subcategoria ?? '')) === norm(focusSubI))
+        )
+        : allRows
+      ).sort((a, b) => String(a.data_recebimento ?? a.data_vencimento ?? '').localeCompare(String(b.data_recebimento ?? b.data_vencimento ?? '')))
       const recebido = rows.filter((r) => r.status === 'recebido').reduce((s, r) => s + Number(r.valor || 0), 0)
       const a_receber = rows.filter((r) => r.status !== 'recebido').reduce((s, r) => s + Number(r.valor || 0), 0)
       const proximos = rows
         .filter((r) => r.status !== 'recebido')
         .slice(0, 5)
-        .map((r) => ({ descricao: r.descricao, valor: Number(r.valor || 0), data_recebimento: r.data_recebimento }))
+        .map((r) => ({ descricao: r.descricao, valor: Number(r.valor || 0), data_recebimento: r.data_recebimento ?? r.data_vencimento }))
       console.info('[v3_query_topic_handled]', JSON.stringify({
-        topic: 'income_month', month, items_count: rows.length,
+        topic: 'income_month', month, items_count: rows.length, has_focus: Boolean(focusCatI),
       }))
       return {
         ok: true,
@@ -306,6 +326,16 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
           month,
           period: winI.period,
           period_label: winI.label,
+          focus_category: focusCatI,
+          focus_subcategory: focusSubI,
+          ...(focusCatI ? {
+            items: rows.slice(0, 10).map((r) => ({
+              descricao: r.descricao,
+              valor: Number(r.valor || 0),
+              date: r.data_recebimento ?? r.data_vencimento,
+              status: r.status,
+            })),
+          } : {}),
           recebido,
           a_receber,
           total: recebido + a_receber,

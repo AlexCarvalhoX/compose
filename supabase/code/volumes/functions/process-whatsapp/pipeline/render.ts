@@ -2490,23 +2490,16 @@ function renderQueryBody(
       if (hasPending) {
         lines.push('')
         if (!hasRealized) {
-          lines.push('💡 Tudo que registro aqui no WhatsApp nasce como *pendente*.')
-          lines.push('Pra marcar como pago/recebido (dar baixa) é no app 👉 app-axia.com.br')
+          lines.push('💡 Quando pagar ou receber alguma conta em aberto, é só me dizer _"paguei [nome]"_ ou _"recebi"_ por aqui — ou conferir no app 👉 app-axia.com.br')
         } else {
-          lines.push('_Lembrando: dar baixa em pendentes e marcar recebido é direto no app 👉 app-axia.com.br_')
+          lines.push('_Quando pagar ou receber alguma pendente, é só avisar por aqui ("paguei…") ou no app 👉 app-axia.com.br_')
         }
       }
 
-      // ── CTA contextual (rotativo, determinístico) ──────────────────────
-      lines.push('')
+      // ── CTA contextual (só quando há vencimentos próximos) ─────────────
       if (despPend > 0 && next7 > 0) {
-        lines.push('_Quer que eu liste os próximos vencimentos?_')
-      } else if (despPend > 0) {
-        lines.push('_Quer ver tudo que ainda está em aberto?_')
-      } else if (recPend > 0) {
-        lines.push('_Quer ver os recebimentos previstos?_')
-      } else {
-        lines.push('_Quer abrir uma categoria de perto? Me diz o nome (ex: "gastos de lazer")._')
+        lines.push('')
+        lines.push('_Quer ver os próximos vencimentos?_')
       }
 
       return lines.join('\n')
@@ -2536,12 +2529,11 @@ function renderQueryBody(
         .join('\n')
       return [
         scopedE ? `📊 *Seus gastos — ${data.period_label}*` : '📊 *Seus gastos do mês*',
+        '_Contas e faturas com vencimento no período_',
         '',
         `Total: *${brl(data.total ?? 0)}*`,
         '',
         top,
-        '',
-        '_Quer abrir alguma categoria de perto? Me diz o nome (ex: "gastos de lazer")._',
       ].join('\n')
     }
 
@@ -2588,8 +2580,8 @@ function renderQueryBody(
         '',
         list + rest,
         '',
-        // PROIBIDO prometer baixa por aqui: dar baixa é só no app.
-        '_Dar baixa é no app 👉 app-axia.com.br — aqui eu te mantenho no controle do que falta._',
+        // Move I.36/I.57/I.72: baixa pelo WhatsApp já funciona via settle_entries.
+        '_Quando pagar alguma, é só me dizer "paguei [nome]" por aqui que eu dou baixa._',
       ].join('\n')
     }
 
@@ -2602,26 +2594,48 @@ function renderQueryBody(
         const names = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro']
         return `${names[Number(m) - 1] ?? 'este mês'}${y && y !== String(new Date().getFullYear()) ? `/${y}` : ''}`
       })()
+      const focusCat = data.focus_category ? String(data.focus_category) : null
+      const focusSub = data.focus_subcategory ? String(data.focus_subcategory) : null
+      const focusLabel = focusCat
+        ? (focusSub
+          ? (opts?.subcategoryLabels?.[`${focusCat}:${focusSub.toLowerCase()}`] ?? (humanizeTaxonomyLabel(focusSub) || focusSub))
+          : (opts?.categoryLabels?.[focusCat] ?? (humanizeTaxonomyLabel(focusCat) || focusCat)))
+        : null
       if (data.empty) {
-        return [
-          `Não achei nenhum recebimento em *${monthLabel}*. ✨`,
-          '',
-          '_Quer registrar algo? Manda assim: "recebi 2500 de salário"._',
-        ].join('\n')
+        return focusLabel
+          ? `Não achei nenhum recebimento em *${focusLabel}* (${monthLabel}). ✨`
+          : [
+            `Não achei nenhum recebimento em *${monthLabel}*. ✨`,
+            '',
+            '_Quer registrar algo? Manda assim: "recebi 2500 de salário"._',
+          ].join('\n')
       }
-      const lines: string[] = [`💰 *Recebimentos de ${monthLabel}*`, '']
+      const lines: string[] = [
+        focusLabel ? `💰 *${focusLabel}* — ${monthLabel}` : `💰 *Recebimentos de ${monthLabel}*`,
+        '',
+      ]
       lines.push(`Já recebido: *${brl(data.recebido ?? 0)}*`)
       lines.push(`A receber: *${brl(data.a_receber ?? 0)}*`)
       lines.push(`Total previsto: *${brl(data.total ?? 0)}*`)
-      const proximos = (data.proximos ?? []) as Array<{ descricao: string; valor: number; data_recebimento: string }>
-      if (proximos.length > 0) {
-        lines.push('', '*Próximos:*')
-        for (const p of proximos) {
-          const [, m, d] = p.data_recebimento.split('-')
-          lines.push(`· ${d}/${m} — *${brl(p.valor)}* — ${p.descricao || 'sem descrição'}`)
+      const focusedItems = (data.items ?? []) as Array<{ descricao: string; valor: number; date: string; status: string }>
+      if (focusLabel && focusedItems.length > 0) {
+        lines.push('', '*Lançamentos:*')
+        for (const it of focusedItems) {
+          const [, m, d] = String(it.date ?? '').split('-')
+          const datePrefix = d && m ? `${d}/${m} — ` : ''
+          lines.push(`· ${datePrefix}*${brl(it.valor)}* — ${it.descricao || 'sem descrição'}`)
+        }
+      } else {
+        const proximos = (data.proximos ?? []) as Array<{ descricao: string; valor: number; data_recebimento: string }>
+        if (proximos.length > 0) {
+          lines.push('', '*Próximos:*')
+          for (const p of proximos) {
+            const [, m, d] = String(p.data_recebimento ?? '').split('-')
+            lines.push(`· ${d && m ? `${d}/${m} — ` : ''}*${brl(p.valor)}* — ${p.descricao || 'sem descrição'}`)
+          }
         }
       }
-      
+
       return lines.join('\n')
     }
 
@@ -2759,9 +2773,6 @@ function renderQueryBody(
           lines.push(`· ${humanCatMS(t.category)} — *${brl(t.total)}* _(${t.pct}%)_`)
         }
       }
-      lines.push('', isDay
-        ? '_Quer o panorama do mês inteiro ou os próximos vencimentos? É só pedir._'
-        : '_Quer abrir uma categoria, ver o fluxo de caixa ou os próximos vencimentos? É só me dizer._')
       return lines.join('\n')
     }
 
@@ -2805,7 +2816,7 @@ function renderQueryBody(
             lines.push(`_+${f.items.length - ITEMS_PER_FOCUS} no app, em Transações_`)
           }
           if (focuses.length === 1 && data.pct != null && Number(data.total) > 0) {
-            lines.push('', `_Fatia do mês: ${data.pct}% de ${brl(Number(data.total))}_`)
+            lines.push('', `_Fatia do mês: ${data.pct}% de ${brl(Number(data.total))} (compras feitas no mês)_`)
           }
           const prev = Number(data.previous_total ?? 0)
           if (focuses.length === 1 && prev > 0) {
@@ -2828,8 +2839,6 @@ function renderQueryBody(
         lines,
         '',
         `Total: *${brl(data.total ?? 0)}*`,
-        '',
-        '_Quer abrir uma categoria? Me diz o nome._',
       ].join('\n')
     }
 
