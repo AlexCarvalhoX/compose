@@ -152,6 +152,7 @@ function operationSchema(
   cardIds?: string[],
   mediaSeqs?: number[],
   lean = false,
+  textOnly = false,
 ): Record<string, unknown> {
   const knownNameId: Record<string, unknown> = {
     type: 'string',
@@ -196,11 +197,15 @@ function operationSchema(
 
       amount: { type: 'number', minimum: 0 },
       amount_quote: { type: 'string', description: lean ? AMOUNT_QUOTE_REF : AMOUNT_QUOTE_CONTRACT },
-      amount_line_totals: {
-        type: 'array',
-        items: { type: 'number', minimum: 0 },
-        description: 'Só quando a linha de TOTAL não estiver impressa/legível no documento: os totais de CADA linha lida, na ordem impressa, copiados dígito a dígito. Não some você mesmo — mande as linhas dentro da MESMA operação (o cupom é UM pagamento) e nunca devolva operations vazio por causa de total ilegível.',
-      },
+      ...(textOnly
+        ? {}
+        : {
+          amount_line_totals: {
+            type: 'array',
+            items: { type: 'number', minimum: 0 },
+            description: 'Só quando a linha de TOTAL não estiver impressa/legível no documento: os totais de CADA linha lida, na ordem impressa, copiados dígito a dígito. Não some você mesmo — mande as linhas dentro da MESMA operação (o cupom é UM pagamento) e nunca devolva operations vazio por causa de total ilegível.',
+          },
+        }),
 
       direction: { type: 'string', enum: ['expense', 'income'], description: DIRECTION_REF },
       direction_quote: { type: 'string', description: DIRECTION_QUOTE_REF },
@@ -240,11 +245,15 @@ function operationSchema(
         minimum: 1,
         description: 'Qual parcela do total está sendo registrada AGORA, quando o usuário disser explicitamente (ex: "parcela 2", "segunda de 10"). Só preencha quando a fala citar o número da parcela em curso; senão omita.',
       },
-      invoice_line_kind: {
-        type: 'string',
-        enum: ['compra', 'estorno', 'pagamento_fatura'],
-        description: 'Só quando card_invoice existe (fatura de cartão): o que esta linha da fatura é. "compra" = cobrança (parcelada ou não); "estorno" = crédito/devolução de compra; "pagamento_fatura" = pagamento/"pagamento recebido" da fatura anterior (não é gasto nem receita). Sinal pela convenção da TELA INTEIRA: se todas as compras do print vêm com "-R$", são "compra"; só é "estorno" a linha negativa isolada entre compras positivas (ou escrita estorno/crédito). Linha cortada na borda de cima/baixo do print (valor ou texto pela metade, ou qualquer dígito com parte escondida pela borda) NÃO entra: nunca adivinhe dígito cortado; ela aparece inteira na foto vizinha.',
-      },
+      ...(textOnly
+        ? {}
+        : {
+          invoice_line_kind: {
+            type: 'string',
+            enum: ['compra', 'estorno', 'pagamento_fatura'],
+            description: 'Só quando card_invoice existe (fatura de cartão): o que esta linha da fatura é. "compra" = cobrança (parcelada ou não); "estorno" = crédito/devolução de compra; "pagamento_fatura" = pagamento/"pagamento recebido" da fatura anterior (não é gasto nem receita). Sinal pela convenção da TELA INTEIRA: se todas as compras do print vêm com "-R$", são "compra"; só é "estorno" a linha negativa isolada entre compras positivas (ou escrita estorno/crédito). Linha cortada na borda de cima/baixo do print (valor ou texto pela metade, ou qualquer dígito com parte escondida pela borda) NÃO entra: nunca adivinhe dígito cortado; ela aparece inteira na foto vizinha.',
+          },
+        }),
       installment_current_quote: {
         type: 'string',
         description: 'Trecho LITERAL da fonte que prova a parcela em curso ("parcela 2", "segunda parcela"). Obrigatório sempre que installment_current vier preenchido.',
@@ -292,7 +301,7 @@ function operationSchema(
   }
 }
 
-function editFieldsSchema(catalogIds?: string[], workspaceIds?: string[], cardIds?: string[]): Record<string, unknown> {
+function editFieldsSchema(catalogIds?: string[], workspaceIds?: string[], cardIds?: string[], textOnly = false): Record<string, unknown> {
   // Move E.2: o Edit herdava um `card: { type: 'string' }` livre, onde a IA
   // enfiava "Crédito" (modo de pagamento) e o executor quebrava o turno com
   // `card_not_found`. Agora o Edit usa o MESMO contrato de identidade do
@@ -306,7 +315,10 @@ function editFieldsSchema(catalogIds?: string[], workspaceIds?: string[], cardId
     properties: {
       description: { type: 'string' },
       amount: { type: 'string' },
-      subcategory_id: subcategoryIdSchema(catalogIds, true),
+      // Move I.73: em texto puro, o enum completo vive uma única vez em
+      // `register_entries.operations[].subcategory_id` (I.1) — aqui fica string livre
+      // validada pelo servidor contra `envelope.catalog_ids`.
+      subcategory_id: subcategoryIdSchema(textOnly ? undefined : catalogIds, true),
       catalog_label: { type: 'string' },
       observation: { type: 'string', description: 'Nunca para "descontar/não somar/abater/estornar" (isso é card_credit) nem para pagar/cancelar.' },
       installments: { type: 'string' },
@@ -336,8 +348,12 @@ export function buildTurnActionTools(
   mediaSeqs?: number[],
   /** Só a bancada passa `lean`; produção e demais chamadores ficam em `current`. */
   variant: TurnToolsVariant = 'current',
+  /** Move I.73: em texto puro (sem mídia), remove campos exclusivos de mídia/fatura
+   *  e cópias extras de enum fora de `register_entries` (preserva I.1 e I.31). */
+  opts?: { textOnly?: boolean },
 ): Record<string, unknown>[] {
   const lean = variant === 'lean'
+  const textOnly = opts?.textOnly === true
   // Ids reais deste turno. Sem envelope (bancada, testes), o campo segue string
   // livre — o contrato nunca inventa identidade que o contexto não entregou.
   const catalogIds = Object.keys(envelope?.catalog_ids ?? {})
@@ -349,8 +365,12 @@ export function buildTurnActionTools(
   // edição não oferece o campo — a IA não pode preencher o que não existe.
   const cardIds = (envelope?.cards ?? []).map((c) => c.id)
 
-  const commonFull = { confidence, reasoning_quote: quote, source_readings: sourceReadingsSchema(false) }
-  const common = { confidence, reasoning_quote: quote, source_readings: sourceReadingsSchema(true) }
+  const commonFull = textOnly
+    ? { confidence, reasoning_quote: quote }
+    : { confidence, reasoning_quote: quote, source_readings: sourceReadingsSchema(false) }
+  const common = textOnly
+    ? { confidence, reasoning_quote: quote }
+    : { confidence, reasoning_quote: quote, source_readings: sourceReadingsSchema(true) }
   const targets = { type: 'array', minItems: 1, items: { type: 'number', minimum: 1 } }
 
   const buildQueryProps = (compact = false) => ({
@@ -367,6 +387,7 @@ export function buildTurnActionTools(
       minItems: 1,
       maxItems: 6,
       items: (() => {
+        if (textOnly) return { type: 'string' }
         const ids = [...catalogIds, ...Object.keys(envelope?.category_ids ?? {})]
         return ids.length ? { type: 'string', enum: ids } : { type: 'string' }
       })(),
@@ -455,38 +476,42 @@ export function buildTurnActionTools(
   return [
     tool('register_entries', 'Registra operações financeiras completas. Fontes visuais são evidência: devolva operações, nunca linhas ou produtos impressos.', {
       ...commonFull,
-      operations: { type: 'array', minItems: 1, items: operationSchema(catalogIds, knownNameIds, workspaceIds, cardIds, mediaSeqs, lean) },
+      operations: { type: 'array', minItems: 1, items: operationSchema(catalogIds, knownNameIds, workspaceIds, cardIds, mediaSeqs, lean, textOnly) },
 
-      screen_context: {
-        type: 'string',
-        description: 'Só em imagem: o que o cabeçalho, a arte ou o app da tela dizem sobre QUEM cobrou (emissor, bandeira, nome do cartão). Prova de emissor — nunca use isto para ancorar valor.',
-      },
-      source_kind: {
-        type: 'string',
-        enum: ['fatura', 'compra', 'incerto'],
-        description: 'O que a fonte é, quando há parcelas. "fatura" = print/PDF de fatura de cartão: várias linhas "X/Y valor" ou "Parcela X de Y" (mesmo sem cabeçalho/mês, rolagem de fatura é fatura; tela de app com título "Faturas"/"Fatura" e lista de compras datadas é fatura INTEIRA, inclusive linhas à vista e negativas sem parcela), ou a conversa/rajada já disse que são fotos da fatura. "compra" = compra ditada ou cupom ("geladeira 3000 em 10x"): o valor é o TOTAL. "incerto" = só quando não dá para saber (1–2 linhas soltas tipo "5/12 R$ 72" sem contexto): o sistema pergunta antes de gravar. Na dúvida real, "incerto"; nunca chute.',
-      },
-      source_kind_quote: { type: 'string', description: 'Recorte literal que prova source_kind (cabeçalho, "Parcela 2 de 12", "vencimento", "em 10x").' },
-      card_invoice: {
-        type: 'object',
-        additionalProperties: false,
-        description: lean ? 'Só quando a fonte é uma FATURA DE CARTÃO (regra FATURA DE CARTÃO do sistema: prints ou PDF com várias compras do cartão, ou lista do app com "parcela X/Y" por linha mesmo sem cabeçalho). Liga o modo fatura: cada operação é UMA cobrança desta fatura. Omita em compra ditada, cupom ou comprovante.' : 'Só quando a fonte é uma FATURA DE CARTÃO (print(s) ou PDF com várias compras do cartão, cabeçalho de fatura, ou lista do app com "parcela X/Y" por linha mesmo sem cabeçalho). Liga o modo fatura: cada operação é UMA cobrança desta fatura — amount = valor impresso na linha (a parcela deste mês, nunca parcela × total), installments/installment_current vêm do "X/Y" da linha, date = data impressa da compra. Omita em compra ditada, cupom ou comprovante.',
-        properties: {
-          month: { type: 'string', description: 'Mês da fatura (AAAA-MM): o impresso no cabeçalho/vencimento, ou o mês que a pessoa disse nesta conversa ("considera dezembro"); sem nenhum dos dois, o mês atual (fatura aberta).' },
-          month_quote: { type: 'string', description: 'Recorte literal com o NOME ou número do mês da fatura (ex.: "Fatura de dezembro", "vence 10/12/2026", "considera dezembro"). Data de compra de uma linha ("18/11/2026", "19 NOV") NUNCA é month_quote — só cabeçalho/rótulo da fatura, vencimento/fechamento ou a fala da pessoa. Sem esse recorte, o sistema usa o mês provado na rajada ou o mês atual — não deduza o mês pela data das compras.' },
-          due_date: { type: 'string', description: 'Vencimento impresso da fatura (AAAA-MM-DD), quando aparecer.' },
-        },
-        required: ['month'],
-      },
-      printed_total: {
-        type: 'number',
-        minimum: 0,
-        description: lean ? 'Só em imagem de lista/extrato com vários gastos e TOTAL impresso no cabeçalho ou rodapé (regra TOTAL DE DOCUMENTO do sistema): esse valor total, para o sistema avisar se faltou ler algum item. Omita em cupom de compra única.' : 'Só em imagem de lista/extrato com vários gastos que exibe um TOTAL impresso no cabeçalho ou rodapé: esse valor total, para o sistema avisar se faltou ler algum item cortado/escondido. Nunca crie operação com a diferença. Omita em cupom de compra única.',
-      },
-      printed_total_quote: {
-        type: 'string',
-        description: 'Recorte LITERAL da leitura onde o total impresso aparece (ex.: "R$ 2.417,20"). Obrigatório quando printed_total vier preenchido.',
-      },
+      ...(textOnly
+        ? {}
+        : {
+          screen_context: {
+            type: 'string',
+            description: 'Só em imagem: o que o cabeçalho, a arte ou o app da tela dizem sobre QUEM cobrou (emissor, bandeira, nome do cartão). Prova de emissor — nunca use isto para ancorar valor.',
+          },
+          source_kind: {
+            type: 'string',
+            enum: ['fatura', 'compra', 'incerto'],
+            description: 'O que a fonte é, quando há parcelas. "fatura" = print/PDF de fatura de cartão: várias linhas "X/Y valor" ou "Parcela X de Y" (mesmo sem cabeçalho/mês, rolagem de fatura é fatura; tela de app com título "Faturas"/"Fatura" e lista de compras datadas é fatura INTEIRA, inclusive linhas à vista e negativas sem parcela), ou a conversa/rajada já disse que são fotos da fatura. "compra" = compra ditada ou cupom ("geladeira 3000 em 10x"): o valor é o TOTAL. "incerto" = só quando não dá para saber (1–2 linhas soltas tipo "5/12 R$ 72" sem contexto): o sistema pergunta antes de gravar. Na dúvida real, "incerto"; nunca chute.',
+          },
+          source_kind_quote: { type: 'string', description: 'Recorte literal que prova source_kind (cabeçalho, "Parcela 2 de 12", "vencimento", "em 10x").' },
+          card_invoice: {
+            type: 'object',
+            additionalProperties: false,
+            description: lean ? 'Só quando a fonte é uma FATURA DE CARTÃO (regra FATURA DE CARTÃO do sistema: prints ou PDF com várias compras do cartão, ou lista do app com "parcela X/Y" por linha mesmo sem cabeçalho). Liga o modo fatura: cada operação é UMA cobrança desta fatura. Omita em compra ditada, cupom ou comprovante.' : 'Só quando a fonte é uma FATURA DE CARTÃO (print(s) ou PDF com várias compras do cartão, cabeçalho de fatura, ou lista do app com "parcela X/Y" por linha mesmo sem cabeçalho). Liga o modo fatura: cada operação é UMA cobrança desta fatura — amount = valor impresso na linha (a parcela deste mês, nunca parcela × total), installments/installment_current vêm do "X/Y" da linha, date = data impressa da compra. Omita em compra ditada, cupom ou comprovante.',
+            properties: {
+              month: { type: 'string', description: 'Mês da fatura (AAAA-MM): o impresso no cabeçalho/vencimento, ou o mês que a pessoa disse nesta conversa ("considera dezembro"); sem nenhum dos dois, o mês atual (fatura aberta).' },
+              month_quote: { type: 'string', description: 'Recorte literal com o NOME ou número do mês da fatura (ex.: "Fatura de dezembro", "vence 10/12/2026", "considera dezembro"). Data de compra de uma linha ("18/11/2026", "19 NOV") NUNCA é month_quote — só cabeçalho/rótulo da fatura, vencimento/fechamento ou a fala da pessoa. Sem esse recorte, o sistema usa o mês provado na rajada ou o mês atual — não deduza o mês pela data das compras.' },
+              due_date: { type: 'string', description: 'Vencimento impresso da fatura (AAAA-MM-DD), quando aparecer.' },
+            },
+            required: ['month'],
+          },
+          printed_total: {
+            type: 'number',
+            minimum: 0,
+            description: lean ? 'Só em imagem de lista/extrato com vários gastos e TOTAL impresso no cabeçalho ou rodapé (regra TOTAL DE DOCUMENTO do sistema): esse valor total, para o sistema avisar se faltou ler algum item. Omita em cupom de compra única.' : 'Só em imagem de lista/extrato com vários gastos que exibe um TOTAL impresso no cabeçalho ou rodapé: esse valor total, para o sistema avisar se faltou ler algum item cortado/escondido. Nunca crie operação com a diferença. Omita em cupom de compra única.',
+          },
+          printed_total_quote: {
+            type: 'string',
+            description: 'Recorte LITERAL da leitura onde o total impresso aparece (ex.: "R$ 2.417,20"). Obrigatório quando printed_total vier preenchido.',
+          },
+        }),
       follow_up_query: {
         type: 'object',
         additionalProperties: false,
@@ -500,7 +525,7 @@ export function buildTurnActionTools(
       },
     }, ['operations', 'confidence']),
     tool('edit_entries', 'Altera campos de lançamentos existentes apontados pelo contexto. Fala sem valor novo sobre a NATUREZA do que foi registrado ("não são despesas e sim entradas", "foi dinheiro que entrou", "isso é receita", "era gasto", ou citando o recibo) é ESTA ferramenta: fields.direction com direction_quote da fala — nunca por conversa. Mensagem solta com valor próprio ("Recebido 225" após despesa 225) NÃO inverte em silêncio: siga DIRECTION_CONTRACT. Só preencha card_id/card_state se <CARTOES> existir; "crédito/débito" NÃO é cartão — sem cartão na org, acolha e direcione.', {
-      ...common, targets, fields: editFieldsSchema(catalogIds, workspaceIds, cardIds),
+      ...common, targets, fields: editFieldsSchema(catalogIds, workspaceIds, cardIds, textOnly),
     }, ['targets', 'fields', 'confidence']),
     tool('cancel_entries', 'Cancela lançamentos existentes apontados pelo contexto (recibo citado ou item claro em <LANCAMENTOS_RECENTES>). Sem lançamento apontado — como "não quero mais" ou "cancela" após aviso do sistema — NÃO use esta ferramenta; use redirect_to_app (delete_my_account / pause_messages).', {
       ...common, targets,

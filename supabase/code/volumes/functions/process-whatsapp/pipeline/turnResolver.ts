@@ -3766,7 +3766,9 @@ export async function resolveTurn(args: {
    */
   const allowedTools = args.blockedAccess
     ? buildBlockedAccessTools(args.envelope, mediaSeqs)
-    : buildTurnActionTools(args.envelope, mediaSeqs, args.toolsVariant ?? 'current')
+    : buildTurnActionTools(args.envelope, mediaSeqs, args.toolsVariant ?? 'current', {
+      textOnly: groundingSource !== 'media',
+    })
   const UNDO_TOOL_NAME = 'undo_change'
   const hasUndoTool = allowedTools.some((t: any) => t?.function?.name === UNDO_TOOL_NAME)
   const callGateway = async (maxTokens: number, opts: { withoutUndo?: boolean } = {}) => {

@@ -109,7 +109,7 @@ Deno.serve(async (req) => {
 
     const mpPayload = {
       transaction_amount: addonAmount,
-      description: `Axia - +${addonCredits.toLocaleString("pt-BR")} unidades extras (${CREDIT_ADDON_VALIDITY_DAYS} dias)`,
+      description: `Axia - ${pack.label} (${CREDIT_ADDON_VALIDITY_DAYS} dias)`,
       payment_method_id: "pix",
       payer: {
         email: userEmail,

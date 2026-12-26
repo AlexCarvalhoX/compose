@@ -107,8 +107,8 @@ export interface CreditAddonPack {
  * Espelho de `src/lib/pricing.ts` — paridade vigiada em CI.
  */
 export const CREDIT_ADDON_PACKS: readonly CreditAddonPack[] = [
-  { key: 'pack_500', units: 500, label: '+500 Unidades Axia', priceCents: 990, priceBrl: 9.90 },
-  { key: 'pack_1000', units: 1000, label: '+1.000 Unidades Axia', priceCents: 1490, priceBrl: 14.90, featured: true },
+  { key: 'pack_500', units: 500, label: 'Fôlego Extra', priceCents: 990, priceBrl: 9.90 },
+  { key: 'pack_1000', units: 1000, label: 'Fôlego Extra+', priceCents: 1490, priceBrl: 14.90, featured: true },
 ] as const;
 
 /** Resolve um pacote pela chave (null se a chave não existir). */

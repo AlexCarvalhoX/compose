@@ -84,7 +84,6 @@ Deno.serve(async (req) => {
     const origin = resolveAllowedOrigin(req.headers.get("origin"));
     const returnPath = safeReturnPath(body?.return_path);
     const sep = returnPath.includes("?") ? "&" : "?";
-    const unitsLabel = pack.units.toLocaleString("pt-BR");
 
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
@@ -98,8 +97,8 @@ Deno.serve(async (req) => {
             currency: "brl",
             unit_amount: pack.priceCents,
             product_data: {
-              name: `Axia — +${unitsLabel} unidades extras`,
-              description: `Pacote avulso de ${unitsLabel} unidades de IA válidas por ${CREDIT_ADDON_VALIDITY_DAYS} dias corridos.`,
+              name: `Axia — ${pack.label}`,
+              description: `Pacote avulso ${pack.label} válido por ${CREDIT_ADDON_VALIDITY_DAYS} dias corridos.`,
             },
           },
         },

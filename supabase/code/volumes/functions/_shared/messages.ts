@@ -878,7 +878,7 @@ export function planLimitExhaustedMessage(opts: {
   const r = resourceLabels[opts.resource] || 'interações'
   const packLines = CREDIT_ADDON_PACKS.map((p) => {
     const suffix = p.featured ? ' _(melhor custo)_' : ''
-    return `• *+${p.units.toLocaleString('pt-BR')} unidades* — ${formatBRL(p.priceBrl)}${suffix}`
+    return `• *${p.label}* — ${formatBRL(p.priceBrl)}${suffix}`
   })
   const text = [
     `Você atingiu o limite dos seus *${r}* deste mês — tudo o que você já organizou continua salvo e seu painel segue normal.`,
