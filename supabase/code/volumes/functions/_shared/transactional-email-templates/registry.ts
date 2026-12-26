@@ -45,6 +45,7 @@ import { template as emailVerifyCode } from './email-verify-code.tsx'
 import { template as whatsappInstanceAlert } from './wa-instance-alert.tsx'
 import { template as aiGatewayAlert } from './ai-gateway-alert.tsx'
 import { template as accountDeleteAlert } from './account-delete-alert.tsx'
+import { template as credentialExpiryAlert } from './credential-expiry-alert.tsx'
 
 export const TEMPLATES: Record<string, TemplateEntry> = {
   'welcome': welcome,
@@ -83,6 +84,7 @@ export const TEMPLATES: Record<string, TemplateEntry> = {
   'whatsapp-instance-alert': whatsappInstanceAlert,
   'ai-gateway-alert': aiGatewayAlert,
   'account-delete-alert': accountDeleteAlert,
+  'credential-expiry-alert': credentialExpiryAlert,
 }
 
 /**
@@ -117,6 +119,7 @@ export const TEMPLATE_TIERS: Record<string, TemplateTier> = {
   'whatsapp-instance-alert': 'essential',
   'ai-gateway-alert': 'essential',
   'account-delete-alert': 'essential',
+  'credential-expiry-alert': 'essential',
   'admin-new-subscription': 'essential',
   'admin-subscription-event': 'essential',
   // ——— Opcionais (engajamento) ———

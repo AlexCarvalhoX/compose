@@ -39,6 +39,7 @@ const EMAIL_TEMPLATES: Record<string, string> = {
   ai_gateway_still_down: 'ai-gateway-alert',
   ai_gateway_recovered: 'ai-gateway-alert',
   account_delete_failed: 'account-delete-alert',
+  credential_expiry_warning: 'credential-expiry-alert',
 }
 
 const APP_URL = 'https://app-axia.com.br'
@@ -56,6 +57,11 @@ async function sendAdminEmail(n: AdminNotification): Promise<void> {
       recipientEmail: recipient,
       idempotencyKey: `admin-notif-${n.id}`,
       templateData: {
+        title: n.title,
+        body: n.body ?? '',
+        settingKey: p.setting_key,
+        expiryDate: p.expiry_date,
+        daysLeft: p.days_left,
         kind: p.kind,
         isProbe: p.is_probe === true,
         reason: p.reason,
