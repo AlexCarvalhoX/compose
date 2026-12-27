@@ -21,8 +21,18 @@ export interface SignupNoOrgCandidate {
   organization_id: string | null | undefined
   phone_verified_at: string | null | undefined
   created_at?: string | null
+  email?: string | null
   enable_onboarding?: boolean | null
   is_blocked?: boolean | null
+}
+
+const STORE_REVIEW_TEST_DOMAINS = ['@cloudtestlabaccounts.com']
+
+/** Detecta contas automáticas de crawler/teste das lojas (ex.: Firebase Test Lab). */
+export function isStoreReviewTestEmail(email: string | null | undefined): boolean {
+  const normalized = String(email || '').trim().toLowerCase()
+  if (!normalized) return false
+  return STORE_REVIEW_TEST_DOMAINS.some((suffix) => normalized.endsWith(suffix))
 }
 
 export function isSignupNoOrgSettingEnabled(raw: unknown): boolean {
@@ -38,6 +48,7 @@ export function isSignupNoOrgEligible(
   nowMs: number = Date.now(),
 ): { eligible: boolean; reason: string } {
   if (candidate.organization_id) return { eligible: false, reason: 'has_org' }
+  if (isStoreReviewTestEmail(candidate.email)) return { eligible: false, reason: 'store_test_bot' }
   const anchor = candidate.phone_verified_at || candidate.created_at
   if (!anchor) return { eligible: false, reason: 'no_anchor' }
   if (candidate.enable_onboarding === false) return { eligible: false, reason: 'opt_out' }

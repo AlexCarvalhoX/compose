@@ -57,6 +57,7 @@ import {
   shouldDispatchSignupNoOrgChild,
 } from '../_shared/lifecycle/signupNoOrg.ts'
 import { resolveInstanceName } from '../_shared/evolutionUrl.ts'
+import { classifyPushDispatchResult } from '../_shared/lifecycle/pushOutcome.ts'
 import { normalizePhone } from '../_shared/phoneNormalize.ts'
 
 const corsHeaders = {
@@ -843,7 +844,7 @@ async function dispatchChildEventCore(supabase: any, event: any): Promise<{ stat
 
     const pushCategory = MOMENT_TO_PUSH_CATEGORY[moment] || 'lifecycle'
     const route = rendered.inapp_payload.primary_cta?.route || '/'
-    const ok = await callInternalEdge('/send-push', {
+    const pushRes = await callInternalEdge('/send-push', {
       user_id: userId,
       title: rendered.inapp_payload.title,
       body: rendered.inapp_payload.subtitle,
@@ -851,14 +852,15 @@ async function dispatchChildEventCore(supabase: any, event: any): Promise<{ stat
       dedup_key: `lifecycle:${event.id}`,
       data: { route },
     })
-    if (!ok) {
-      await logDispatchDecision(supabase, ctx, {
-        gate: 'delivery', decision: 'failed', reason: 'push_send_failed',
-      })
-      return { status: 'failed', reason: 'push_send_failed' }
-    }
-    await logDispatchDecision(supabase, ctx, { gate: 'delivery', decision: 'sent' })
-    return { status: 'sent' }
+    const outcome = classifyPushDispatchResult(pushRes)
+    await logDispatchDecision(supabase, ctx, {
+      gate: outcome.gate,
+      decision: outcome.decision,
+      ...(outcome.reason ? { reason: outcome.reason } : {}),
+    })
+    return outcome.reason
+      ? { status: outcome.status, reason: outcome.reason }
+      : { status: outcome.status }
   }
 
   await logDispatchDecision(supabase, ctx, {
@@ -1214,6 +1216,7 @@ async function jobOnboarding(supabase: any): Promise<Record<string, number>> {
           organization_id: p.organization_id,
           phone_verified_at: p.phone_verified_at,
           created_at: p.created_at,
+          email,
           enable_onboarding: pref?.enable_onboarding ?? true,
           is_blocked: Boolean(blocked),
         },
