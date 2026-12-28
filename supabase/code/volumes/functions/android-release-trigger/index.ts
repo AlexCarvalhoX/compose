@@ -169,8 +169,8 @@ Deno.serve(async (req) => {
     if (!changelog) return json({ ok: false, error: "changelog_md_obrigatorio", detail: "Escreva as novidades desta versão antes de publicar." }, 200);
     if (changelog.length > 500) return json({ ok: false, error: "changelog_excede_500_chars", detail: "O resumo da Play Store não pode passar de 500 caracteres." }, 200);
     if (releaseNotesFull.length > 20000) return json({ ok: false, error: "release_notes_full_excede_20000_chars", detail: "As notas completas excedem o limite de 20.000 caracteres." }, 200);
-    if (!versionName || !/^\d+\.\d+\.\d+(\.\d+)?$/.test(versionName)) {
-      return json({ ok: false, error: "version_name_invalido", detail: "Use o formato x.y.z ou x.y.z.build." }, 200);
+    if (!versionName || !/^\d+\.\d+\.\d+$/.test(versionName)) {
+      return json({ ok: false, error: "version_name_invalido", detail: "Use exatamente 3 números no formato x.y.z (ex.: 1.0.7), sem 4º número de build." }, 200);
     }
     const storeFloor = await readFloor();
     if (isBelowStoreFloor(versionName, storeFloor)) {

@@ -11,8 +11,10 @@ import { meterAiCost } from "../_shared/aiCostMeter.ts";
 import { fetchAiChat, getAiApiKey } from "../_shared/aiProvider.ts";
 import {
   STORE_FLOOR_SETTING_KEY,
+  cmpVersion,
   parseVersion3,
   resolveStoreFloor,
+  shortVersion,
 } from "../_shared/storeVersionFloor.mjs";
 
 const corsHeaders = {
@@ -283,10 +285,10 @@ async function computeVersions(sbAuthed: any, repoSlug: string) {
     }
   } catch { /* ignore */ }
 
-  const gradleParts = toParts(gradleVersion);
-  const dbParts = lastReleasedVersion ? toParts(lastReleasedVersion) : gradleParts;
-  let basisParts = cmp4(dbParts, gradleParts) > 0 ? dbParts : gradleParts;
-  let basisSource = cmp4(dbParts, gradleParts) > 0 ? "last_release" : "build_gradle";
+  const gradle3 = parseVersion3(gradleVersion) ?? [1, 0, 2];
+  const db3 = lastReleasedVersion ? (parseVersion3(lastReleasedVersion) ?? gradle3) : gradle3;
+  let basis3 = cmpVersion(db3.join("."), gradle3.join(".")) > 0 ? [...db3] : [...gradle3];
+  let basisSource = cmpVersion(db3.join("."), gradle3.join(".")) > 0 ? "last_release" : "build_gradle";
   // Piso da loja (app_settings.store_floor_android): no Android toda versão enviada fecha (Regra 42).
   let storeFloor = resolveStoreFloor(null);
   try {
@@ -297,21 +299,19 @@ async function computeVersions(sbAuthed: any, repoSlug: string) {
       .maybeSingle();
     storeFloor = resolveStoreFloor(floorSetting?.value);
   } catch { /* mantém piso padrão */ }
-  const maxBuildSeen = Math.max(0, ...usedNames.map((n) => toParts(n)[3]));
   const floor3 = parseVersion3(storeFloor) ?? [1, 0, 2];
-  const floorParts = [...floor3, maxBuildSeen];
-  if (cmp4(basisParts, floorParts) < 0) {
-    basisParts = floorParts;
+  if (cmpVersion(basis3.join("."), floor3.join(".")) < 0) {
+    basis3 = [...floor3];
     basisSource = "store_floor";
   }
-  const basisVersion = basisParts.join(".");
+  const basisVersion = basis3.join(".");
 
-  const usedSet = new Set(usedNames);
-  let nextParts = [...basisParts.slice(0, 3), basisParts[3] + 1];
+  const usedShort = new Set(usedNames.map((n) => shortVersion(n)).filter(Boolean));
+  const nextParts = [...basis3];
   let versionNameSugerido = nextParts.join(".");
   let safety = 0;
-  while (usedSet.has(versionNameSugerido) && safety++ < 50) {
-    nextParts = [...nextParts.slice(0, 3), nextParts[3] + 1];
+  while (usedShort.has(versionNameSugerido) && safety++ < 100) {
+    nextParts[2] += 1;
     versionNameSugerido = nextParts.join(".");
   }
 
@@ -356,7 +356,7 @@ Deno.serve(async (req) => {
     if (!tagsRes.ok) {
       const body = await tagsRes.text();
       const isPrivateRepoNotFound = tagsRes.status === 404 && body.includes("Not Found");
-      const isUpstreamDown = RETRYABLE.has(tagsRes.status);
+      const isUpstreamDown = AI_RETRYABLE.has(tagsRes.status);
       if (isUpstreamDown) {
         return json({
           error: "GitHub temporariamente indisponível. Tente novamente em alguns segundos.",

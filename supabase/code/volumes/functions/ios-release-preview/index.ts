@@ -11,8 +11,10 @@ import { meterAiCost } from "../_shared/aiCostMeter.ts";
 import { fetchAiChat, getAiApiKey } from "../_shared/aiProvider.ts";
 import {
   STORE_FLOOR_SETTING_KEY,
+  cmpVersion,
   parseVersion3,
   resolveStoreFloor,
+  shortVersion,
 } from "../_shared/storeVersionFloor.mjs";
 import { syncAppleStoreFloor } from "../_shared/appleStoreFloorCheck.ts";
 
@@ -261,7 +263,7 @@ Deno.serve(async (req) => {
     if (!tagsRes.ok) {
       const body = await tagsRes.text();
       const isPrivateRepoNotFound = tagsRes.status === 404 && body.includes("Not Found");
-      const isUpstreamDown = RETRYABLE.has(tagsRes.status);
+      const isUpstreamDown = AI_RETRYABLE.has(tagsRes.status);
       return json({
         error: isPrivateRepoNotFound
           ? "O token do GitHub não conseguiu acessar o repositório privado."
@@ -355,16 +357,6 @@ Deno.serve(async (req) => {
       }
     } catch { /* ignore */ }
 
-    const toParts = (v: string) => {
-      const p = v.split(".").map((n) => parseInt(n, 10) || 0);
-      while (p.length < 4) p.push(0);
-      return p.slice(0, 4);
-    };
-    const cmp4 = (a: number[], b: number[]) => {
-      for (let i = 0; i < 4; i++) if (a[i] !== b[i]) return a[i] - b[i];
-      return 0;
-    };
-
     let usedNames: string[] = [];
     let lastReleasedVersion: string | null = null;
     try {
@@ -379,13 +371,13 @@ Deno.serve(async (req) => {
           .map((r) => (r.version_name as string) ?? "")
           .filter(Boolean);
         lastReleasedVersion = usedNames.reduce((max, cur) =>
-          cmp4(toParts(cur), toParts(max)) > 0 ? cur : max
+          cmpVersion(cur, max) > 0 ? cur : max
         );
       }
     } catch { /* ignore */ }
 
-    // Piso compartilhado com o Android: as duas lojas seguem a mesma régua
-    // x.y.z[.build], então a sugestão iOS nunca fica atrás da última Android.
+    // Piso compartilhado com o Android: as duas lojas usam x.y.z (3 números),
+    // sem 4º dígito de build no nome comercial da versão.
     let lastAndroidVersion: string | null = null;
     try {
       const { data: androidRels } = await sbAuthed
@@ -399,43 +391,40 @@ Deno.serve(async (req) => {
         .filter(Boolean);
       if (androidNames.length > 0) {
         lastAndroidVersion = androidNames.reduce((max, cur) =>
-          cmp4(toParts(cur), toParts(max)) > 0 ? cur : max
+          cmpVersion(cur, max) > 0 ? cur : max
         );
       }
     } catch { /* ignore */ }
 
-    const pkgParts = toParts(packageVersion);
-    const dbParts = lastReleasedVersion ? toParts(lastReleasedVersion) : pkgParts;
-    const androidParts = lastAndroidVersion ? toParts(lastAndroidVersion) : pkgParts;
+    const pkg3 = parseVersion3(packageVersion) ?? [1, 0, 2];
+    const db3 = lastReleasedVersion ? (parseVersion3(lastReleasedVersion) ?? pkg3) : pkg3;
+    const android3 = lastAndroidVersion ? (parseVersion3(lastAndroidVersion) ?? pkg3) : pkg3;
 
-    let basisParts = pkgParts;
+    let basis3 = [...pkg3];
     let basisSource = "package_json";
-    if (cmp4(dbParts, basisParts) > 0) {
-      basisParts = dbParts;
+    if (cmpVersion(db3.join("."), basis3.join(".")) > 0) {
+      basis3 = [...db3];
       basisSource = "last_release";
     }
-    if (cmp4(androidParts, basisParts) > 0) {
-      basisParts = androidParts;
+    if (cmpVersion(android3.join("."), basis3.join(".")) > 0) {
+      basis3 = [...android3];
       basisSource = "last_android_release";
     }
 
     // Piso da loja (app_settings.store_floor_ios): sobe quando a versão vai à revisão da Apple (Regra 42).
-    const maxBuildSeen = Math.max(0, ...usedNames.map((n) => toParts(n)[3]));
     const floor3 = parseVersion3(storeFloor) ?? [1, 0, 2];
-    const floorParts = [...floor3, maxBuildSeen];
-    if (cmp4(basisParts, floorParts) < 0) {
-      basisParts = floorParts;
+    if (cmpVersion(basis3.join("."), floor3.join(".")) < 0) {
+      basis3 = [...floor3];
       basisSource = "store_floor";
     }
-    const basisVersion = basisParts.join(".");
+    const basisVersion = basis3.join(".");
 
-
-    const usedSet = new Set(usedNames);
-    let nextParts = [...basisParts.slice(0, 3), basisParts[3] + 1];
+    const usedShort = new Set(usedNames.map((n) => shortVersion(n)).filter(Boolean));
+    const nextParts = [...basis3];
     let versionNameSugerido = nextParts.join(".");
     let safety = 0;
-    while (usedSet.has(versionNameSugerido) && safety++ < 50) {
-      nextParts = [...nextParts.slice(0, 3), nextParts[3] + 1];
+    while (usedShort.has(versionNameSugerido) && safety++ < 100) {
+      nextParts[2] += 1;
       versionNameSugerido = nextParts.join(".");
     }
 
