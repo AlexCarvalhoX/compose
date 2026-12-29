@@ -1,8 +1,9 @@
 import * as React from 'npm:react@18.3.1'
 import { renderAsync } from 'npm:@react-email/components@0.0.22'
+import { createClient } from 'npm:@supabase/supabase-js@2.95.3'
 import { requireCronAuth } from '../_shared/cronAuth.ts'
 import { safeEqual } from '../_shared/safeEqual.ts'
-import { sendBrevoEmail } from '../_shared/brevoEmail.ts'
+import { buildBrevoTags, sendBrevoEmail } from '../_shared/brevoEmail.ts'
 import { SignupEmail } from '../_shared/email-templates/signup.tsx'
 import { InviteEmail } from '../_shared/email-templates/invite.tsx'
 import { MagicLinkEmail } from '../_shared/email-templates/magic-link.tsx'
@@ -297,15 +298,50 @@ Deno.serve(async (req) => {
   const html = await renderAsync(element)
   const text = await renderAsync(element, { plainText: true })
   const webhookId = req.headers.get('webhook-id') || undefined
+  const label = `auth-${actionType}`
+  const logAuthEmailSend = async (row: {
+    status: 'sent' | 'failed'
+    message_id?: string | null
+    error_message?: string | null
+  }) => {
+    try {
+      const url = Deno.env.get('SUPABASE_URL')
+      const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+      if (!url || !key) return
+      const admin = createClient(url, key, { auth: { persistSession: false } })
+      await admin.from('email_send_log').insert({
+        template_name: label,
+        recipient_email: recipient,
+        message_id: row.message_id ?? null,
+        status: row.status,
+        error_message: row.error_message ?? null,
+        metadata: {
+          system: 'axia',
+          channel: 'auth',
+          action_type: actionType,
+          tags: buildBrevoTags(label),
+        },
+      })
+    } catch (logErr) {
+      console.error('[auth-email-hook] email_send_log insert failed', logErr)
+    }
+  }
 
-  await sendBrevoEmail({
-    to: recipient,
-    subject,
-    html,
-    text,
-    label: `auth-${actionType}`,
-    idempotencyKey: webhookId,
-  })
+  try {
+    const { messageId } = await sendBrevoEmail({
+      to: recipient,
+      subject,
+      html,
+      text,
+      label,
+      idempotencyKey: webhookId,
+    })
+    await logAuthEmailSend({ status: 'sent', message_id: messageId ?? null })
+  } catch (sendErr) {
+    const message = sendErr instanceof Error ? sendErr.message : String(sendErr)
+    await logAuthEmailSend({ status: 'failed', error_message: message.slice(0, 500) })
+    throw sendErr
+  }
 
   return new Response(JSON.stringify({}), {
     status: 200,

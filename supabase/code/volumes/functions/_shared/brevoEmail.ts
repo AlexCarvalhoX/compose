@@ -5,6 +5,7 @@
  */
 
 const BREVO_SMTP_EMAIL_URL = 'https://api.brevo.com/v3/smtp/email'
+export const BREVO_SYSTEM_TAG = 'sistema:axia'
 const DEFAULT_FROM_ADDRESS = 'contato@app-axia.com.br'
 const DEFAULT_FROM_NAME = 'Axia Gestão Financeira Inteligente'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -30,7 +31,20 @@ export interface SendBrevoEmailArgs {
   fromName?: string
   replyTo?: string
   label?: string
+  tags?: string[]
   idempotencyKey?: string
+}
+
+export function buildBrevoTags(label?: string | null, extraTags?: string[] | null): string[] {
+  const out: string[] = [BREVO_SYSTEM_TAG]
+  const seen = new Set<string>(out)
+  for (const raw of [label, ...(extraTags ?? [])]) {
+    const clean = String(raw ?? '').trim()
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+  }
+  return out
 }
 
 /**
@@ -64,7 +78,6 @@ export async function sendBrevoEmail(
     headers['X-Mailin-custom'] = args.idempotencyKey.slice(0, 120)
   }
 
-  const tags = Array.from(new Set(['sistema:axia', ...(args.label ? [args.label] : [])]))
   const payload: Record<string, unknown> = {
     sender: { name: fromName, email: fromEmail },
     to: [{ email: args.to }],
@@ -72,7 +85,7 @@ export async function sendBrevoEmail(
     htmlContent: args.html,
     ...(args.text ? { textContent: args.text } : {}),
     ...(args.replyTo ? { replyTo: { email: args.replyTo } } : {}),
-    tags,
+    tags: buildBrevoTags(args.label, args.tags),
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   }
 

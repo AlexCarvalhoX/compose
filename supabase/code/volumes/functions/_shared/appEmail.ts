@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.95.3'
+import { buildBrevoTags } from './brevoEmail.ts'
 import { sendTemplateEmail } from './transactional-email-templates/send-email.ts'
 import { templateTier } from './transactional-email-templates/registry.ts'
 
@@ -36,7 +37,9 @@ async function logSend(
     template_name: string
     recipient_email: string
     status: 'sent' | 'suppressed' | 'failed'
+    message_id?: string | null
     error_message?: string | null
+    metadata?: Record<string, unknown> | null
   }
 ): Promise<void> {
   const { error } = await supabase.from('email_send_log').insert(row)
@@ -104,11 +107,19 @@ export async function sendAppEmail(args: SendAppEmailArgs): Promise<SendAppEmail
       replyTo: args.replyTo,
     })
 
+    const metadata = {
+      system: 'axia',
+      channel: 'transactional',
+      tags: buildBrevoTags(args.templateName),
+    }
+
     if (result.sent) {
       await logSend(supabase, {
         template_name: args.templateName,
         recipient_email: recipient,
+        message_id: result.messageId ?? null,
         status: 'sent',
+        metadata,
       })
       return { sent: true }
     }
@@ -118,6 +129,7 @@ export async function sendAppEmail(args: SendAppEmailArgs): Promise<SendAppEmail
       recipient_email: recipient,
       status: 'suppressed',
       error_message: `tier=${templateTier(args.templateName)} reason=recipient_suppressed`,
+      metadata,
     })
 
     if (templateTier(args.templateName) === 'essential' && recipient) {
@@ -137,6 +149,11 @@ export async function sendAppEmail(args: SendAppEmailArgs): Promise<SendAppEmail
       recipient_email: recipient,
       status: 'failed',
       error_message: message.slice(0, 500),
+      metadata: {
+        system: 'axia',
+        channel: 'transactional',
+        tags: buildBrevoTags(args.templateName),
+      },
     })
     return { sent: false, reason: 'send_failed', error: message }
   }

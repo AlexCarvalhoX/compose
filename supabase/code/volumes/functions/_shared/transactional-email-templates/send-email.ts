@@ -7,7 +7,7 @@ import { TEMPLATES } from './registry.ts'
 // Server-only: reads BREVO_API_KEY and SUPABASE_SERVICE_ROLE_KEY.
 
 export type SendTemplateEmailResult =
-  | { sent: true }
+  | { sent: true; messageId: string | null }
   | { sent: false; reason: 'recipient_suppressed' }
 
 export interface SendTemplateEmailOptions {
@@ -71,7 +71,7 @@ export async function sendTemplateEmail(
       ? template.subject(templateData)
       : template.subject
 
-  await sendBrevoEmail({
+  const { messageId } = await sendBrevoEmail({
     to: recipient,
     subject,
     html,
@@ -81,5 +81,5 @@ export async function sendTemplateEmail(
     replyTo: options.replyTo,
   })
 
-  return { sent: true }
+  return { sent: true, messageId }
 }
