@@ -212,21 +212,32 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
       const winE = resolveQueryWindow(intent.filters as Record<string, unknown>)
       const { data, error: expError } = await fetchAllRows<any>(() => supabase
         .from('contas_pagar')
-        .select('id, valor, categoria, status')
+        .select('id, descricao, valor, categoria, status')
         .eq('organization_id', organization_id)
         .neq('status', 'cancelado')
         .gte('data_vencimento', winE.start)
         .lt('data_vencimento', winE.endExclusive)
         .order('id', { ascending: true }))
       if (expError) throw new Error(`query_failed:expenses_month:${expError.message}`)
-      const total = (data ?? []).reduce((s: number, r: any) => s + Number(r.valor), 0)
+      const rows = data ?? []
+      const total = rows.reduce((s: number, r: any) => s + Number(r.valor), 0)
       const byCategory: Record<string, number> = {}
-      for (const r of data ?? []) {
+      for (const r of rows) {
         const k = r.categoria || 'Outros'
         byCategory[k] = (byCategory[k] ?? 0) + Number(r.valor)
       }
-      const empty = (data ?? []).length === 0
-      return { ok: true, kind: 'query_result', data: { topic: 'expenses_month', total, byCategory, empty, month: winE.month, period: winE.period, period_label: winE.label } }
+      const items = winE.period !== 'month' && rows.length <= 8
+        ? rows
+            .slice()
+            .sort((a: any, b: any) => Number(b.valor || 0) - Number(a.valor || 0))
+            .map((r: any) => ({
+              description: String(r.descricao || 'Sem descrição').trim(),
+              amount: Number(r.valor || 0),
+              category: String(r.categoria || 'Outros'),
+            }))
+        : []
+      const empty = rows.length === 0
+      return { ok: true, kind: 'query_result', data: { topic: 'expenses_month', total, count: rows.length, items, byCategory, empty, month: winE.month, period: winE.period, period_label: winE.label } }
     }
 
     case 'upcoming_bills': {

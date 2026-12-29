@@ -49,6 +49,21 @@ import { isNeutralTitle } from './neutralTitle.ts'
 
 const NUM_EMOJI = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟']
 
+function normForObsDedup(s: string | null | undefined): string {
+  return String(s ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+
+function isObservationRedundantWithTitle(title: string | null | undefined, obs: string): boolean {
+  const nt = normForObsDedup(title)
+  const no = normForObsDedup(obs)
+  return Boolean(nt && no && nt.includes(no))
+}
+
 export interface RegistrationReceiptOpts {
   /** Display name resolvido pra categoria (preferido sobre slug do payload). */
   categoryDisplay?: string | null
@@ -288,7 +303,7 @@ export function renderRegistrationReceipt(
     // Polimento é de FORMA (maiúscula inicial, espaços, linha única). Nenhuma
     // palavra nova entra aqui — observação inventada é alucinação.
     const obs = polishObservation(p.observation)
-    if (obs) {
+    if (obs && !isObservationRedundantWithTitle(p.description, obs)) {
       const clipped = clipObservation(obs, 120)
       tail.push(`${indent}📝 _${clipped}_`)
     }

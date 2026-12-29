@@ -79,7 +79,7 @@ export function buildContextualEditHint(items: BatchHintItem[], hasCards = true)
   if (items.length === 1) {
     const name = shortName(items[0]?.description)
     if (name) {
-      return `_✏️ Precisa ajustar *${name}*? Me diz o que muda (${cardFields}) ou "apaga ${name}"._`
+      return `_✏️ Precisa ajustar? Me diz o que muda (${cardFields}) ou "apaga ${name}"._`
     }
     return `_✏️ Precisa ajustar? Me diz o que muda (${cardFields}) ou "apaga esse lançamento"._`
   }

@@ -3406,7 +3406,7 @@ function createInterimTimer(
   instance: string,
   remoteJid: string,
   messageType: 'text' | 'image' | 'audio',
-  delayMs = 3000,
+  delayMs = 8000,
   messageId?: string | null,
   supabase?: any,
 ) {
@@ -10123,12 +10123,10 @@ Deno.serve(async (req) => {
       // Turnos longos continuam vendo o "Recebi seu áudio…". Override via
       // `AXIA_INTERIM_AUDIO_DELAY_MS` (0 = comportamento antigo de 800ms).
       const audioDelayEnv = flagNumber('AXIA_INTERIM_AUDIO_DELAY_MS')
-      const audioDelay = Number.isFinite(audioDelayEnv) && audioDelayEnv > 0 ? audioDelayEnv : 800
+      const audioDelay = Number.isFinite(audioDelayEnv) && audioDelayEnv > 0 ? audioDelayEnv : 8000
       const debounceMs = (msgInfo.type === 'audio' && !hasCaption)
         ? audioDelay
-        : msgInfo.type === 'text'
-          ? 5000
-          : 2500
+        : 8000
       interimTimer = createInterimTimer(msgInfo.instance || '', remoteJid, msgInfo.type, debounceMs, messageId, supabase)
     }
 

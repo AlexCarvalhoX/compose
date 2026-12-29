@@ -2520,6 +2520,18 @@ function renderQueryBody(
           '_E se quiser ver outro mês, é só me pedir — ex: "gastos de outubro"._',
         ].join('\n')
       }
+      if (scopedE && Array.isArray(data.items) && data.items.length > 0 && data.items.length <= 8) {
+        const countE = Number(data.count ?? data.items.length)
+        const itemLines = (data.items as Array<{ description: string; amount: number }>)
+          .map((it) => `• ${it.description} — *${brl(Number(it.amount || 0))}*`)
+          .join('\n')
+        return [
+          `📊 *Seus gastos* · ${data.period_label}`,
+          `*${brl(data.total ?? 0)}* _(${countE} lançamento${countE === 1 ? '' : 's'})_`,
+          '',
+          itemLines,
+        ].join('\n')
+      }
       const humanCatE = (slug: string) =>
         opts?.categoryLabels?.[slug] ?? (humanizeTaxonomyLabel(slug) || slug)
       const top = Object.entries(data.byCategory ?? {})

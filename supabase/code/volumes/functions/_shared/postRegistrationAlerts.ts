@@ -751,7 +751,7 @@ export async function buildPostRegistrationAlerts(
     // `claimNotice` e repetia no mesmo dia (03/09/2026: 06:22 e 10:18).
     const strong = alert.kind === 'card' || alert.kind === 'budget_over'
       || alert.kind === 'budget_near' || alert.kind === 'budget_pace'
-      || alert.kind === 'rhythm'
+      || alert.kind === 'rhythm' || alert.kind === 'trend'
     if (!strong || !ctx.phone) {
       spoken.push(alert)
       continue
