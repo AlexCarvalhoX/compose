@@ -5,9 +5,8 @@
  *  1. JWT OIDC do Google Pub/Sub (`Authorization: Bearer <id_token>`), validado
  *     contra as chaves públicas RS256 oficiais do Google (JWKS com cache 1h).
  *  2. Header `x-play-rtdn-token` validado em tempo constante contra `GOOGLE_PLAY_RTDN_TOKEN`.
- *  3. Fallback temporário de transição via `?token=` (logado como legado) até a
- *     assinatura Push no Google Cloud Pub/Sub migrar para OIDC.
  *
+ * Zero segredo em query string (`?token=` removido após ativação do OIDC em 28/12/2026).
  * O conteúdo é só pista: o estado real vem sempre da Google Play Developer API.
  */
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
@@ -129,13 +128,6 @@ async function authenticateRequest(req: Request): Promise<boolean> {
   const headerToken = req.headers.get('x-play-rtdn-token');
   if (headerToken) {
     return safeEqual(headerToken, expected);
-  }
-
-  // Transição controlada: remover após habilitar OIDC no Google Cloud Pub/Sub.
-  const queryToken = new URL(req.url).searchParams.get('token');
-  if (queryToken && safeEqual(queryToken, expected)) {
-    console.warn('[google-play-notifications] legacy_query_token_used');
-    return true;
   }
   return false;
 }

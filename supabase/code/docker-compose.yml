@@ -450,7 +450,7 @@ services:
       SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}
       # TODO: Allow configuring VERIFY_JWT per function.
       VERIFY_JWT: "${FUNCTIONS_VERIFY_JWT}"
-      # Variáveis das Edge Functions da Axia (valores reais ficam na aba Ambiente do Easypanel)
+      # Variáveis das Edge Functions da Axia (valores reais ficam na aba Environment do Dokploy)
       PUBLIC_SUPABASE_URL: ${PUBLIC_SUPABASE_URL:-}
       PUBLIC_APP_URL: ${PUBLIC_APP_URL:-}
       APP_BASE_URL: ${APP_BASE_URL:-}
@@ -498,6 +498,8 @@ services:
       APPSTORE_PRIVATE_KEY: ${APPSTORE_PRIVATE_KEY:-}
       ANDROID_PACKAGE_NAME: ${ANDROID_PACKAGE_NAME:-}
       GOOGLE_PLAY_RTDN_TOKEN: ${GOOGLE_PLAY_RTDN_TOKEN:-}
+      GOOGLE_PLAY_PUBSUB_AUDIENCE: ${GOOGLE_PLAY_PUBSUB_AUDIENCE:-}
+      GOOGLE_PLAY_PUBSUB_SA_EMAIL: ${GOOGLE_PLAY_PUBSUB_SA_EMAIL:-}
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:-}
 
       # Integrações & Releases Mobile
