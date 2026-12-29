@@ -61,11 +61,10 @@ async function openFallbackChannel(
   args: { email: string; templateName: string; reason: string }
 ): Promise<void> {
   try {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('user_id, organization_id, full_name')
-      .ilike('email', args.email)
+    const { data: profileData } = await supabase
+      .rpc('lookup_profile_by_email', { p_email: args.email })
       .maybeSingle()
+    const profile = profileData as { user_id?: string; organization_id?: string | null; full_name?: string | null } | null
 
     if (profile?.user_id) {
       await supabase.from('notifications').insert({

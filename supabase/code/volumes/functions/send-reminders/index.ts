@@ -120,7 +120,14 @@ Deno.serve(async (req) => {
     const { data: due } = await adm.rpc('unconfirmed_signup_reminders_due')
     for (const d of (due ?? []) as Array<{ user_id: string; email: string; step: number }>) {
       const { error } = await pub.auth.resend({ type: 'signup', email: d.email, options: { emailRedirectTo: 'https://app-axia.com.br/auth' } })
-      await adm.from('funnel_events').insert({ user_id: d.user_id, event_type: `confirm_reminder_${d.step}`, metadata: { ok: !error } })
+      if (error) {
+        console.warn('[send-reminders] confirm resend failed', { step: d.step, message: error.message })
+      }
+      await adm.from('funnel_events').insert({
+        user_id: d.user_id,
+        event_type: `confirm_reminder_${d.step}`,
+        metadata: error ? { ok: false, error: error.message } : { ok: true },
+      })
     }
   } catch (e) { console.warn('[send-reminders] confirm reminders failed', e instanceof Error ? e.message : e) }
 

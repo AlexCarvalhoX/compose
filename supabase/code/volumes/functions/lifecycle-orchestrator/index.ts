@@ -92,14 +92,24 @@ async function getInstanceForUser(supabase: any, userId: string): Promise<{ inst
   return { instance, phone }
 }
 
-async function getEmailForUser(supabase: any, userId: string): Promise<string | null> {
-  // tenta auth.users via admin API
+async function getAuthUserForLifecycle(
+  supabase: any,
+  userId: string,
+): Promise<{ email: string | null; email_confirmed_at?: string | null }> {
   try {
     const { data, error } = await supabase.auth.admin.getUserById(userId)
-    if (!error && data?.user?.email) return data.user.email
+    if (!error && data?.user) {
+      return {
+        email: data.user.email ?? null,
+        email_confirmed_at: data.user.email_confirmed_at ?? null,
+      }
+    }
   } catch (_) { /* ignore */ }
-  // profiles não tem e-mail: a fonte única é auth.users (acima).
-  return null
+  return { email: null, email_confirmed_at: undefined }
+}
+
+async function getEmailForUser(supabase: any, userId: string): Promise<string | null> {
+  return (await getAuthUserForLifecycle(supabase, userId)).email
 }
 
 async function sendWhatsAppText(instance: string, phone: string, text: string): Promise<boolean> {
@@ -1038,24 +1048,24 @@ async function jobDispatch(supabase: any): Promise<Record<string, number>> {
 async function jobMicroWins(supabase: any): Promise<Record<string, number>> {
   const stats = { users_scanned: 0, micro_win_enqueued: 0, streak_enqueued: 0 }
 
-  const { data: candidates } = await supabase
-    .from('lifecycle_preferences')
-    .select('user_id, enable_micro_wins')
-    .eq('enable_micro_wins', true)
-
-  if (!candidates?.length) return stats
-
-  const candidateIds = candidates.map((c: any) => c.user_id)
-
-  const { data: profiles } = await supabase
-    .from('profiles')
-    .select('user_id, organization_id, last_active_at')
-    .in('user_id', candidateIds)
-
   const cutoff14 = new Date(Date.now() - 14 * 86400_000).toISOString()
-  const activeUsers = (profiles || []).filter(
-    (p: any) => p.last_active_at && p.last_active_at >= cutoff14 && p.organization_id,
-  )
+  const [{ data: profiles, error: profErr }, { data: optedOutRows }] = await Promise.all([
+    fetchAllRows<any>(() => supabase
+      .from('profiles')
+      .select('user_id, organization_id, last_active_at')
+      .not('organization_id', 'is', null)
+      .gte('last_active_at', cutoff14)
+      .order('user_id')),
+    fetchAllRows<any>(() => supabase
+      .from('lifecycle_preferences')
+      .select('user_id')
+      .eq('enable_micro_wins', false)
+      .order('user_id')),
+  ])
+  if (profErr || !profiles?.length) return stats
+
+  const optedOut = new Set((optedOutRows || []).map((r: any) => r.user_id))
+  const activeUsers = profiles.filter((p: any) => p.organization_id && !optedOut.has(p.user_id))
 
   const now = new Date()
   const yearStart = new Date(now.getFullYear(), 0, 1)
@@ -1205,7 +1215,8 @@ async function jobOnboarding(supabase: any): Promise<Record<string, number>> {
         .select('enable_onboarding')
         .eq('user_id', p.user_id)
         .maybeSingle()
-      const email = await getEmailForUser(supabase, p.user_id)
+      const authUser = await getAuthUserForLifecycle(supabase, p.user_id)
+      const email = authUser.email
       const phoneVal = p.phone_normalized || p.phone || null
       const { data: blocked } = await supabase.rpc('is_identifier_blocked', {
         _email: email,
@@ -1217,6 +1228,7 @@ async function jobOnboarding(supabase: any): Promise<Record<string, number>> {
           phone_verified_at: p.phone_verified_at,
           created_at: p.created_at,
           email,
+          email_confirmed_at: authUser.email_confirmed_at,
           enable_onboarding: pref?.enable_onboarding ?? true,
           is_blocked: Boolean(blocked),
         },
@@ -1251,24 +1263,27 @@ async function jobOnboarding(supabase: any): Promise<Record<string, number>> {
     }
   }
 
-  // Só usuários que NÃO desligaram o onboarding
-  const { data: candidates } = await supabase
-    .from('lifecycle_preferences')
-    .select('user_id')
-    .eq('enable_onboarding', true)
+  // Parte de `profiles` (via fetchAllRows) e aplica apenas opt-outs explícitos:
+  // quem ainda não tem linha em `lifecycle_preferences` segue elegível.
+  const [{ data: allProfiles, error: profErr }, { data: optedOutRows }] = await Promise.all([
+    fetchAllRows<any>(() => supabase
+      .from('profiles')
+      .select('user_id, organization_id, created_at, last_active_at, full_name')
+      .not('organization_id', 'is', null)
+      .order('user_id')),
+    fetchAllRows<any>(() => supabase
+      .from('lifecycle_preferences')
+      .select('user_id')
+      .eq('enable_onboarding', false)
+      .order('user_id')),
+  ])
 
-  if (!candidates?.length) return stats
+  if (profErr || !allProfiles?.length) return stats
 
-  const candidateIds = candidates.map((c: any) => c.user_id)
+  const optedOut = new Set((optedOutRows || []).map((r: any) => r.user_id))
+  const profiles = allProfiles.filter((p: any) => !optedOut.has(p.user_id))
 
-  // Busca profiles com created_at + organization_id (precisamos pra contar lançamentos)
-  const { data: profiles } = await supabase
-    .from('profiles')
-    .select('user_id, organization_id, created_at, last_active_at, full_name')
-    .in('user_id', candidateIds)
-    .not('organization_id', 'is', null)
-
-  if (!profiles?.length) return stats
+  if (!profiles.length) return stats
 
   const now = Date.now()
   const dayMs = 86400_000

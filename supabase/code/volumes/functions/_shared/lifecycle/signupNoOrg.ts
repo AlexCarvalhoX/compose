@@ -22,6 +22,7 @@ export interface SignupNoOrgCandidate {
   phone_verified_at: string | null | undefined
   created_at?: string | null
   email?: string | null
+  email_confirmed_at?: string | null
   enable_onboarding?: boolean | null
   is_blocked?: boolean | null
 }
@@ -49,6 +50,7 @@ export function isSignupNoOrgEligible(
 ): { eligible: boolean; reason: string } {
   if (candidate.organization_id) return { eligible: false, reason: 'has_org' }
   if (isStoreReviewTestEmail(candidate.email)) return { eligible: false, reason: 'store_test_bot' }
+  if (candidate.email_confirmed_at === null) return { eligible: false, reason: 'email_unconfirmed' }
   const anchor = candidate.phone_verified_at || candidate.created_at
   if (!anchor) return { eligible: false, reason: 'no_anchor' }
   if (candidate.enable_onboarding === false) return { eligible: false, reason: 'opt_out' }
