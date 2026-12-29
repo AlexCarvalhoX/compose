@@ -8603,6 +8603,43 @@ Deno.serve(async (req) => {
   ]
   // Empty string = legacy payloads that don't send event field
   if (webhookEvent && !ACCEPTED_EVENTS.includes(webhookEvent)) {
+    // Eventos de conexão/ligação da Evolution são encaminhados direto ao
+    // `whatsapp-connection-hook` na rede interna (zero latência extra em
+    // mensagens de usuário, zero salto por n8n e header `x-connection-secret`).
+    const CONNECTION_HOOK_EVENTS = new Set([
+      'CONNECTION_UPDATE', 'QRCODE_UPDATED', 'LOGOUT_INSTANCE', 'REMOVE_INSTANCE', 'CALL',
+    ])
+    const normEvent = String(webhookEvent).toUpperCase().replace(/\./g, '_')
+    if (CONNECTION_HOOK_EVENTS.has(normEvent)) {
+      const connSecret = Deno.env.get('WHATSAPP_CONNECTION_SECRET') || ''
+      const supabaseInternal = (Deno.env.get('SUPABASE_URL') || '').replace(/\/+$/, '')
+      let forwarded = false
+      if (supabaseInternal && connSecret) {
+        try {
+          const fwdRes = await fetch(`${supabaseInternal}/functions/v1/whatsapp-connection-hook`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-connection-secret': connSecret,
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(4000),
+          })
+          forwarded = fwdRes.ok
+          if (!fwdRes.ok) {
+            console.warn('[wa_conn_forward_failed]', { event: webhookEvent, status: fwdRes.status })
+          }
+        } catch (fwdErr) {
+          console.warn('[wa_conn_forward_error]', { event: webhookEvent, message: (fwdErr as Error)?.message ?? String(fwdErr) })
+        }
+      } else {
+        console.warn('[wa_conn_forward_skipped]', { event: webhookEvent, has_url: Boolean(supabaseInternal), has_secret: Boolean(connSecret) })
+      }
+      return new Response(JSON.stringify({ success: true, action: 'forwarded_connection_hook', event: webhookEvent, forwarded }), {
+        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
     console.log(`🚫 Ignoring webhook event type: "${webhookEvent}"`)
     return new Response(JSON.stringify({ success: true, action: 'event_filtered', event: webhookEvent }), {
       status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
