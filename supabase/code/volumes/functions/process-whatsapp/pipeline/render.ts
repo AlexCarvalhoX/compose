@@ -2400,6 +2400,47 @@ export interface QueryRenderOpts {
   subcategoryLabels?: Record<string, string>
 }
 
+const QUERY_MONTH_NAMES = [
+  'janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho',
+  'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro',
+]
+
+function formatMonthFromYYYYMM(ym: unknown): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(String(ym ?? '').trim())
+  if (!m) return 'este mês'
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  const name = QUERY_MONTH_NAMES[mo - 1]
+  if (!name) return 'este mês'
+  const nowBrtYear = new Date(Date.now() - 3 * 60 * 60 * 1000).getUTCFullYear()
+  return y !== nowBrtYear ? `${name}/${y}` : name
+}
+
+function formatPeriodHeader(period: unknown, label: unknown, month?: unknown): string {
+  const raw = typeof label === 'string' && label.trim() ? label.trim() : ''
+  if (raw) {
+    if (raw.startsWith('hoje · ')) return `hoje (${raw.slice('hoje · '.length)})`
+    return raw
+  }
+  if (month) return formatMonthFromYYYYMM(month)
+  return period === 'day' ? 'hoje' : 'este mês'
+}
+
+function formatPeriodPhrase(period: unknown, label: unknown, month?: unknown): string {
+  const raw = typeof label === 'string' && label.trim() ? label.trim() : ''
+  if (period === 'day' || raw.startsWith('hoje')) {
+    if (raw.startsWith('hoje · ')) return `*hoje (${raw.slice('hoje · '.length)})*`
+    if (!raw || raw === 'hoje') return '*hoje*'
+    return `em *${raw}*`
+  }
+  if (period === 'range' || raw.includes(' a ')) {
+    return `de *${raw}*`
+  }
+  const mLbl = raw || formatMonthFromYYYYMM(month)
+  if (mLbl === 'este mês') return 'neste mês'
+  return `em *${mLbl}*`
+}
+
 export function renderQueryResult(
   topic: string,
   data: any,
@@ -2446,35 +2487,32 @@ function renderQueryBody(
       if (!hasRealized && !hasPending) {
         const hi = firstName ? `${firstName}, ainda` : 'Ainda'
         return [
-          `📊 *${firstName ? firstName + ', esse é o seu mês até agora' : 'Esse é o seu mês até agora'}*`,
+          `📊 *${firstName ? firstName + ', seu mês até agora' : 'Seu mês até agora'}*`,
           '',
-          `${hi} não rolou nenhum movimento esse mês. ✨`,
+          `${hi} não há movimentações registradas neste mês. ✨`,
           '',
-          'Bora começar? Me manda algo como:',
-          '· _35 padaria_',
-          '· _150 mercado no Nubank_',
-          '· _recebi 2500 de salário_',
+          '_Quando quiser anotar algo, é só mandar por texto, áudio ou foto._',
         ].join('\n')
       }
 
       const lines: string[] = []
-      lines.push(`📊 *${firstName ? firstName + ', esse é o seu mês até agora' : 'Esse é o seu mês até agora'}*`)
+      lines.push(`📊 *${firstName ? firstName + ', seu mês até agora' : 'Seu mês até agora'}*`)
       lines.push('')
 
       // ── Bloco: Já realizado (caixa real) ───────────────────────────────
       if (hasRealized || !hasPending) {
         lines.push('✅ *Já realizado*')
-        lines.push(`   Receitas: *${brl(receitas)}*`)
-        lines.push(`   Despesas: *${brl(despesas)}*`)
-        lines.push(`   Saldo: *${brl(saldo)}*`)
+        lines.push(`• Receitas — *${brl(receitas)}*`)
+        lines.push(`• Despesas — *${brl(despesas)}*`)
+        lines.push(`• Saldo — *${brl(saldo)}*`)
       }
 
       // ── Bloco: Ainda em aberto (pendente) ──────────────────────────────
       if (hasPending) {
         if (hasRealized) lines.push('')
-        lines.push('⏳ *Ainda em aberto*')
-        if (recPend > 0) lines.push(`   A receber: *${brl(recPend)}*`)
-        if (despPend > 0) lines.push(`   A pagar:   *${brl(despPend)}*`)
+        lines.push('⏳ *Em aberto*')
+        if (recPend > 0) lines.push(`• A receber — *${brl(recPend)}*`)
+        if (despPend > 0) lines.push(`• A pagar — *${brl(despPend)}*`)
         // A pergunta "quanto sobra depois de pagar tudo?" é a mais comum do
         // mês. Entregar o número aqui evita a volta ao mesmo lugar.
         if (despPend > 0) {
@@ -2483,23 +2521,13 @@ function renderQueryBody(
         }
       }
 
-      // ── Linha educativa: baixa/recebimento é no app ────────────────────
-      // Cenário "tudo zerado mas há pendente" (caso clássico de confusão)
-      // recebe o bloco completo; demais casos só o rodapé curto. Sem
-      // cooldown DB — visibilidade já varia por estado.
-      if (hasPending) {
-        lines.push('')
-        if (!hasRealized) {
-          lines.push('💡 Quando pagar ou receber alguma conta em aberto, é só me dizer _"paguei [nome]"_ ou _"recebi"_ por aqui — ou conferir no app 👉 app-axia.com.br')
-        } else {
-          lines.push('_Quando pagar ou receber alguma pendente, é só avisar por aqui ("paguei…") ou no app 👉 app-axia.com.br_')
-        }
-      }
-
-      // ── CTA contextual (só quando há vencimentos próximos) ─────────────
+      // ── No máximo 1 linha final (baixa pelo próprio WhatsApp, I.36) ────
       if (despPend > 0 && next7 > 0) {
         lines.push('')
-        lines.push('_Quer ver os próximos vencimentos?_')
+        lines.push('_Para dar baixa, é só avisar "paguei [nome]" — ou me peça os próximos vencimentos._')
+      } else if (hasPending) {
+        lines.push('')
+        lines.push('_Para dar baixa em alguma conta em aberto, é só me avisar "paguei [nome]" ou "recebi"._')
       }
 
       return lines.join('\n')
@@ -2507,17 +2535,19 @@ function renderQueryBody(
 
 
     case 'expenses_month': {
-      const scopedE = data?.period && data.period !== 'month' && data?.period_label
+      const scopedE = Boolean(data?.period && data.period !== 'month' && data?.period_label)
       if (data.empty) {
+        if (scopedE) {
+          return [
+            `Nenhum gasto por aqui ${formatPeriodPhrase(data.period, data.period_label, data.month)}. ✨`,
+            '',
+            '_Se quiser, posso mostrar seus gastos do mês._',
+          ].join('\n')
+        }
         return [
-          scopedE ? `Nenhum gasto registrado em *${data.period_label}*. ✨` : 'Você ainda não tem nenhum gasto registrado neste mês. ✨',
+          `Nenhum gasto registrado ${formatPeriodPhrase('month', data?.period_label, data?.month)} ainda. ✨`,
           '',
-          'Bora começar agora? Me manda algo como:',
-          '· _35 padaria_',
-          '· _150 mercado no Nubank_',
-          '· _recebi 2500 de salário_',
-          '',
-          '_E se quiser ver outro mês, é só me pedir — ex: "gastos de outubro"._',
+          '_Quando tiver algo, é só mandar por texto, áudio ou foto._',
         ].join('\n')
       }
       if (scopedE && Array.isArray(data.items) && data.items.length > 0 && data.items.length <= 8) {
@@ -2526,7 +2556,7 @@ function renderQueryBody(
           .map((it) => `• ${it.description} — *${brl(Number(it.amount || 0))}*`)
           .join('\n')
         return [
-          `📊 *Seus gastos* · ${data.period_label}`,
+          `📊 *Seus gastos* · ${formatPeriodHeader(data.period, data.period_label, data.month)}`,
           `*${brl(data.total ?? 0)}* _(${countE} lançamento${countE === 1 ? '' : 's'})_`,
           '',
           itemLines,
@@ -2537,13 +2567,15 @@ function renderQueryBody(
       const top = Object.entries(data.byCategory ?? {})
         .sort((a: any, b: any) => b[1] - a[1])
         .slice(0, 5)
-        .map(([cat, val]: any) => `· ${humanCatE(String(cat))} — *${brl(val)}*`)
+        .map(([cat, val]: any) => `• ${humanCatE(String(cat))} — *${brl(val)}*`)
         .join('\n')
+      const hasPeriodLabel = Boolean(data?.period_label || data?.month)
+      const head = hasPeriodLabel
+        ? `📊 *Seus gastos* · ${formatPeriodHeader(data?.period ?? 'month', data?.period_label, data?.month)}`
+        : '📊 *Seus gastos do mês*'
       return [
-        scopedE ? `📊 *Seus gastos — ${data.period_label}*` : '📊 *Seus gastos do mês*',
-        '_Contas e faturas com vencimento no período_',
-        '',
-        `Total: *${brl(data.total ?? 0)}*`,
+        head,
+        `*${brl(data.total ?? 0)}* _(contas e faturas com vencimento no período)_`,
         '',
         top,
       ].join('\n')
@@ -2560,15 +2592,11 @@ function renderQueryBody(
       if (items.length === 0) {
         return monthLabelU
           ? [
-            `Em ${monthLabelU} não sobrou nada pendente pra pagar. ✨`,
+            `Nada pendente pra pagar em *${monthLabelU}*. ✨`,
             '',
-            '_Se quiser, te mostro como fechou o mês._',
+            '_Se quiser, te mostro o resumo do mês._',
           ].join('\n')
-          : [
-            'Nenhuma conta pendente nos próximos dias. ✨ Tudo em dia por aqui!',
-            '',
-            '_Quer registrar algo novo ou olhar como tá seu mês? É só me dizer._',
-          ].join('\n')
+          : 'Nenhuma conta a vencer nos próximos dias — tudo em dia por aqui. ✨'
       }
 
       const todayU = typeof data.today === 'string' ? data.today : ''
@@ -2576,7 +2604,7 @@ function renderQueryBody(
         .map((b) => {
           const [_y, m, d] = b.data_vencimento.split('-')
           const late = todayU && b.data_vencimento < todayU ? ' ⚠️ atrasada' : ''
-          return `· ${d}/${m} — *${brl(Number(b.valor))}* — ${b.descricao}${late}`
+          return `• ${d}/${m} — *${brl(Number(b.valor))}* — ${b.descricao}${late}`
         })
         .join('\n')
 
@@ -2599,13 +2627,8 @@ function renderQueryBody(
 
     // ─── income_month (Carga 3 — Caso 1) ─────────────────────────────────
     case 'income_month': {
-      const monthLabel = (() => {
-        if (typeof data?.period_label === 'string' && data.period_label) return data.period_label
-        if (!data?.month) return 'este mês'
-        const [y, m] = String(data.month).split('-')
-        const names = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro']
-        return `${names[Number(m) - 1] ?? 'este mês'}${y && y !== String(new Date().getFullYear()) ? `/${y}` : ''}`
-      })()
+      const periodHdr = formatPeriodHeader(data?.period ?? 'month', data?.period_label, data?.month)
+      const periodPhr = formatPeriodPhrase(data?.period ?? 'month', data?.period_label, data?.month)
       const focusCat = data.focus_category ? String(data.focus_category) : null
       const focusSub = data.focus_subcategory ? String(data.focus_subcategory) : null
       const focusLabel = focusCat
@@ -2615,35 +2638,36 @@ function renderQueryBody(
         : null
       if (data.empty) {
         return focusLabel
-          ? `Não achei nenhum recebimento em *${focusLabel}* (${monthLabel}). ✨`
-          : [
-            `Não achei nenhum recebimento em *${monthLabel}*. ✨`,
-            '',
-            '_Quer registrar algo? Manda assim: "recebi 2500 de salário"._',
-          ].join('\n')
+          ? `Nenhum recebimento em *${focusLabel}* (${periodHdr}). ✨`
+          : `Nenhum recebimento registrado ${periodPhr}. ✨`
       }
+      const recebido = Number(data.recebido ?? 0)
+      const aReceber = Number(data.a_receber ?? 0)
+      const totalInc = Number(data.total ?? 0)
+      const totalMeta = aReceber > 0 && recebido > 0
+        ? `_(${brl(recebido)} recebido · ${brl(aReceber)} a receber)_`
+        : aReceber > 0
+          ? '_(a receber)_'
+          : '_(já recebido)_'
       const lines: string[] = [
-        focusLabel ? `💰 *${focusLabel}* — ${monthLabel}` : `💰 *Recebimentos de ${monthLabel}*`,
-        '',
+        focusLabel ? `💰 *${focusLabel}* · ${periodHdr}` : `💰 *Recebimentos* · ${periodHdr}`,
+        `*${brl(totalInc)}* ${totalMeta}`,
       ]
-      lines.push(`Já recebido: *${brl(data.recebido ?? 0)}*`)
-      lines.push(`A receber: *${brl(data.a_receber ?? 0)}*`)
-      lines.push(`Total previsto: *${brl(data.total ?? 0)}*`)
       const focusedItems = (data.items ?? []) as Array<{ descricao: string; valor: number; date: string; status: string }>
       if (focusLabel && focusedItems.length > 0) {
-        lines.push('', '*Lançamentos:*')
+        lines.push('', '*Lançamentos*')
         for (const it of focusedItems) {
           const [, m, d] = String(it.date ?? '').split('-')
           const datePrefix = d && m ? `${d}/${m} — ` : ''
-          lines.push(`· ${datePrefix}*${brl(it.valor)}* — ${it.descricao || 'sem descrição'}`)
+          lines.push(`• ${datePrefix}${it.descricao || 'sem descrição'} — *${brl(it.valor)}*`)
         }
       } else {
         const proximos = (data.proximos ?? []) as Array<{ descricao: string; valor: number; data_recebimento: string }>
         if (proximos.length > 0) {
-          lines.push('', '*Próximos:*')
+          lines.push('', '*Próximos*')
           for (const p of proximos) {
             const [, m, d] = String(p.data_recebimento ?? '').split('-')
-            lines.push(`· ${d && m ? `${d}/${m} — ` : ''}*${brl(p.valor)}* — ${p.descricao || 'sem descrição'}`)
+            lines.push(`• ${d && m ? `${d}/${m} — ` : ''}${p.descricao || 'sem descrição'} — *${brl(p.valor)}*`)
           }
         }
       }
@@ -2654,52 +2678,48 @@ function renderQueryBody(
     // ─── card_invoice (Carga 3) ──────────────────────────────────────────
     case 'card_invoice': {
       const byCard = (data.byCard ?? {}) as Record<string, number>
+      const monthHdr = formatPeriodHeader('month', data?.period_label, data?.month)
+      const monthPhr = formatPeriodPhrase('month', data?.period_label, data?.month)
       if (data.empty) {
         return [
           data.card_filter
-            ? `Não achei fatura aberta pra *${data.card_filter}* neste mês 🤔`
-            : 'Sem fatura aberta neste mês ✨',
+            ? `Sem fatura aberta para *${data.card_filter}* ${monthPhr}. ✨`
+            : `Sem fatura aberta ${monthPhr}. ✨`,
           '',
-          '_Quer ver outro mês? Me pede "fatura do Nubank em outubro"._',
+          '_Se quiser consultar outro mês, é só me dizer qual._',
         ].join('\n')
       }
       const lines = Object.entries(byCard)
         .sort((a, b) => b[1] - a[1])
-        .map(([card, total]) => `· ${card} — *${brl(total)}*`)
+        .map(([card, total]) => `• ${card} — *${brl(total)}*`)
         .join('\n')
       return [
-        '💳 *Faturas do mês*',
+        `💳 *Faturas* · ${monthHdr}`,
+        `*${brl(data.total ?? 0)}*`,
         '',
         lines,
-        '',
-        `Total: *${brl(data.total ?? 0)}*`,
       ].join('\n')
     }
 
     // ─── cashflow (fluxo de caixa do mês) ────────────────────────────────
     case 'cashflow': {
-      const monthLabel = (() => {
-        if (typeof data?.period_label === 'string' && data.period_label) return data.period_label
-        if (!data?.month) return 'este mês'
-        const [y, m] = String(data.month).split('-')
-        const names = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro']
-        return `${names[Number(m) - 1] ?? 'este mês'}${y && y !== String(new Date().getFullYear()) ? `/${y}` : ''}`
-      })()
+      const periodHdr = formatPeriodHeader(data?.period ?? 'month', data?.period_label, data?.month)
+      const periodPhr = formatPeriodPhrase(data?.period ?? 'month', data?.period_label, data?.month)
       if (data.empty) {
         return [
-          `Sem movimentação registrada em *${monthLabel}* ainda. ✨`,
+          `Sem movimentação registrada ${periodPhr}. ✨`,
           '',
-          '_Bora começar? Me manda algo como "150 mercado" ou "recebi 2500 de salário"._',
+          '_Quando quiser anotar algo, é só mandar por texto, áudio ou foto._',
         ].join('\n')
       }
-      const lines: string[] = [`💸 *Fluxo de caixa — ${monthLabel}*`, '']
+      const lines: string[] = [`💸 *Fluxo de caixa* · ${periodHdr}`, '']
       lines.push('*Entradas*')
-      lines.push(`· Recebido: *${brl(data.recebidas ?? 0)}*`)
-      lines.push(`· A receber: *${brl(data.a_receber ?? 0)}*`)
+      lines.push(`• Recebido — *${brl(data.recebidas ?? 0)}*`)
+      lines.push(`• A receber — *${brl(data.a_receber ?? 0)}*`)
       lines.push('')
       lines.push('*Saídas*')
-      lines.push(`· Pago: *${brl(data.pagas ?? 0)}*`)
-      lines.push(`· A pagar: *${brl(data.a_pagar ?? 0)}*`)
+      lines.push(`• Pago — *${brl(data.pagas ?? 0)}*`)
+      lines.push(`• A pagar — *${brl(data.a_pagar ?? 0)}*`)
       lines.push('')
       const saldoAtual = Number(data.saldo_atual ?? 0)
       const saldoProj = Number(data.saldo_projetado ?? 0)
@@ -2707,14 +2727,11 @@ function renderQueryBody(
       lines.push(`Saldo projetado: *${brl(saldoProj)}*`)
       const proximos = (data.proximos_vencimentos ?? []) as Array<{ descricao: string; valor: number; data_vencimento: string }>
       if (proximos.length > 0) {
-        lines.push('', '*Próximos vencimentos:*')
+        lines.push('', '*Próximos vencimentos*')
         for (const p of proximos) {
           const [, m, d] = p.data_vencimento.split('-')
-          lines.push(`· ${d}/${m} — *${brl(p.valor)}* — ${p.descricao || 'sem descrição'}`)
+          lines.push(`• ${d}/${m} — ${p.descricao || 'sem descrição'} — *${brl(p.valor)}*`)
         }
-      }
-      if (saldoProj < 0) {
-        lines.push('', '_Saldo projetado negativo — quer ver onde tá pesando? Me pede "categorias do mês"._')
       }
       return lines.join('\n')
     }
@@ -2722,32 +2739,28 @@ function renderQueryBody(
     // ─── month_summary (resumo consolidado do mês) ───────────────────────
     case 'month_summary': {
       const isDay = data?.period === 'day'
-      const monthLabel = (() => {
-        if (typeof data?.period_label === 'string' && data.period_label) return data.period_label
-        if (!data?.month) return 'este mês'
-        const [y, m] = String(data.month).split('-')
-        const names = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro']
-        return `${names[Number(m) - 1] ?? 'este mês'}${y && y !== String(new Date().getFullYear()) ? `/${y}` : ''}`
-      })()
       const dayLabel = (() => {
         const iso = String(data?.day ?? '')
         const [, m, d] = iso.split('-')
         return d && m ? `hoje · ${d}/${m}` : 'hoje'
       })()
       // Move I.11b: o rótulo é o recorte que a execução consultou.
-      const periodLabel = typeof data?.period_label === 'string' && data.period_label
+      const effectivePeriod = data?.period ?? (isDay ? 'day' : 'month')
+      const effectiveLabel = typeof data?.period_label === 'string' && data.period_label
         ? data.period_label
-        : (isDay ? dayLabel : monthLabel)
+        : (isDay ? dayLabel : undefined)
+      const periodHdr = formatPeriodHeader(effectivePeriod, effectiveLabel, data?.month)
+      const periodPhr = formatPeriodPhrase(effectivePeriod, effectiveLabel, data?.month)
       if (data.empty) {
         return [
-          data?.period === 'month' || !data?.period
-            ? `Seu *${periodLabel}* ainda tá em branco por aqui. ✨`
-            : `Nada registrado em *${periodLabel}*. ✨`,
+          `Nenhuma movimentação registrada ${periodPhr}. ✨`,
           '',
-          '_Manda o primeiro lançamento e eu monto seu panorama na hora._',
+          data?.period && data.period !== 'month'
+            ? '_Se quiser, posso mostrar o resumo do mês._'
+            : '_Quando quiser anotar algo, é só mandar por texto, áudio ou foto._',
         ].join('\n')
       }
-      const lines: string[] = [`📋 *Resumo de ${periodLabel}*`, '']
+      const lines: string[] = [`📋 *Resumo* · ${periodHdr}`, '']
       lines.push(`💰 Entrou: *${brl(data.receitas ?? 0)}*`)
       lines.push(`💸 Saiu: *${brl(data.despesas ?? 0)}*`)
       const saldo = Number(data.saldo ?? 0)
@@ -2782,7 +2795,7 @@ function renderQueryBody(
       if (top.length > 0 && !(data.detailed && detalhes.length > 0)) {
         lines.push('', '*Onde o dinheiro foi:*')
         for (const t of top) {
-          lines.push(`· ${humanCatMS(t.category)} — *${brl(t.total)}* _(${t.pct}%)_`)
+          lines.push(`• ${humanCatMS(t.category)} — *${brl(t.total)}* _(${t.pct}%)_`)
         }
       }
       return lines.join('\n')
@@ -2794,10 +2807,8 @@ function renderQueryBody(
       const humanCat = (slug: string) =>
         opts?.categoryLabels?.[slug] ?? slug.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
 
-      // I.58: janela real (period_label), nunca a janela escrita fixa.
-      const winLabel = data.period === 'month' || !data.period
-        ? `em ${data.period_label ?? 'este mês'}`
-        : (data.period === 'day' ? (String(data.period_label ?? '').startsWith('hoje') ? `${data.period_label}` : `em ${data.period_label}`) : `de ${data.period_label}`)
+      // I.58 + I.76: janela real com preposição gramatical correta.
+      const winLabel = formatPeriodPhrase(data.period ?? 'month', data.period_label, data.month)
 
       // I.11c + I.58 + I.74: leitura leve com respiro, negrito nos valores,
       // resumo por subcategoria + top 3 em categorias grandes (> 8) e Magic
@@ -2805,7 +2816,7 @@ function renderQueryBody(
       if (Array.isArray(data.focuses) && data.focuses.length > 0) {
         const ITEMS_PER_FOCUS = data.detailed ? 20 : 8
         const focuses = data.focuses as Array<any>
-        const winHeader = String(data.period_label ?? 'este mês')
+        const winHeader = formatPeriodHeader(data.period ?? 'month', data.period_label, data.month)
         const magicLink: string | null = data.magic_link_url ?? null
         const blocks: string[] = []
         const fmtSub = (cat: string, sub: string | null | undefined) => {
@@ -2901,13 +2912,13 @@ function renderQueryBody(
         return `Sem gastos categorizados ${winLabel} ainda. ✨`
       }
       const top = (data.top ?? []) as Array<{ category: string; total: number; pct: number }>
-      const lines = top.map((t) => `· ${humanCat(String(t.category))} — *${brl(t.total)}* _(${t.pct}%)_`).join('\n')
+      const lines = top.map((t) => `• ${humanCat(String(t.category))} — *${brl(t.total)}* _(${t.pct}%)_`).join('\n')
+      const periodHdr = formatPeriodHeader(data.period ?? 'month', data.period_label, data.month)
       return [
-        '📊 *Gastos por categoria*',
+        `📊 *Gastos por categoria* · ${periodHdr}`,
+        `*${brl(data.total ?? 0)}*`,
         '',
         lines,
-        '',
-        `Total: *${brl(data.total ?? 0)}*`,
       ].join('\n')
     }
 
@@ -2922,8 +2933,6 @@ function renderQueryBody(
           '',
           'Pra criar um orçamento novo, é rapidinho no app:',
           `👉 *${URLS.budgets}*`,
-          '',
-          '_Por aqui posso te mostrar saldo, gastos do mês ou próximos vencimentos — é só me pedir._',
         ].join('\n')
       }
 
@@ -2962,8 +2971,6 @@ function renderQueryBody(
           'Nenhum orçamento ativo no mês. 🎯',
           '',
           `Pra criar um, abre: 👉 *${URLS.budgets}*`,
-          '',
-          '_Por aqui posso te mostrar saldo ou gastos do mês — é só me pedir._',
         ].join('\n')
       }
 
@@ -2981,13 +2988,13 @@ function renderQueryBody(
         return [
           `${icon} *Orçamento de ${it.category}${sub}*`,
           '',
-          `Limite: *${brl(it.limit)}*`,
-          `Gasto: *${brl(it.spent)}* (*${it.pct}%*)`,
-          `Restam: *${brl(it.remaining)}* pra fechar o mês`,
+          `• Limite — *${brl(it.limit)}*`,
+          `• Gasto — *${brl(it.spent)}* _(${it.pct}%)_`,
+          `• Restam — *${brl(it.remaining)}*`,
           '',
           status_line,
           '',
-          `_Quer ver os gastos de ${it.category} em detalhe ou conferir outro orçamento? Fala do seu jeito._`,
+          `_Quer ver os gastos de ${it.category} em detalhe? É só pedir._`,
         ].join('\n')
       }
 
@@ -3001,7 +3008,7 @@ function renderQueryBody(
         '',
         ...lines,
         '',
-        '_Pra abrir o detalhe de algum, é só me dizer o nome (ex: "abre alimentação")._',
+        '_Quer abrir o detalhe de algum? É só me dizer o nome._',
       ].join('\n')
     }
 
@@ -3168,8 +3175,7 @@ function renderQueryBody(
         blocks.push('🔗 *Toque para ver todas e escolher:*', magicLink)
         blocks.push('_(válido por 20 minutos)_')
       } else {
-        blocks.push('_Quer trocar a categoria do último lançamento? Me diz "muda pra <categoria>"._')
-        blocks.push('_Quer ver as subcategorias de uma? Manda "subcategorias de <categoria>"._')
+        blocks.push('_Para ver subcategorias ou ajustar o último lançamento, é só me dizer o nome da categoria._')
       }
       return blocks.join('\n')
     }
@@ -3181,7 +3187,7 @@ function renderQueryBody(
         return [
           'Você ainda não tem cartões cadastrados por aqui. 💳',
           '',
-          '_Pode cadastrar no app em Cartões → Novo cartão. Aí toda compra que vc me mandar eu já vinculo certinho._',
+          '_Cadastre no app em Cartões → Novo cartão para eu vincular suas compras automaticamente._',
         ].join('\n')
       }
       const lines = cards.map((c: any) => {
@@ -3191,12 +3197,13 @@ function renderQueryBody(
           : ''
         return `💳 *${c.nome}*${finalDigits}${limitInfo}`
       }).join('\n')
+      const exampleCard = cards[0]?.nome ? ` no ${cards[0].nome}` : ' no cartão'
       return [
         '*Seus cartões ativos*',
         '',
         lines,
         '',
-        '_Manda algo como "150 mercado no nubank" que eu já encaixo no cartão certo._',
+        `_Ao registrar uma compra, é só citar o cartão (ex.: "150 mercado${exampleCard}")._`,
       ].join('\n')
     }
 
@@ -3488,7 +3495,7 @@ export function renderClarification(args: {
         '',
         'Mas preciso de mais um detalhe: *qual o valor*?',
         '',
-        '_Manda assim: "350 mercado no Nubank" ou "8k aluguel"._',
+        '_Manda assim: "350 mercado" ou "8k aluguel"._',
       ].join('\n')
     }
 
