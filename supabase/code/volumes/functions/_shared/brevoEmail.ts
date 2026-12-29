@@ -64,6 +64,7 @@ export async function sendBrevoEmail(
     headers['X-Mailin-custom'] = args.idempotencyKey.slice(0, 120)
   }
 
+  const tags = Array.from(new Set(['sistema:axia', ...(args.label ? [args.label] : [])]))
   const payload: Record<string, unknown> = {
     sender: { name: fromName, email: fromEmail },
     to: [{ email: args.to }],
@@ -71,7 +72,7 @@ export async function sendBrevoEmail(
     htmlContent: args.html,
     ...(args.text ? { textContent: args.text } : {}),
     ...(args.replyTo ? { replyTo: { email: args.replyTo } } : {}),
-    ...(args.label ? { tags: [args.label] } : {}),
+    tags,
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   }
 
