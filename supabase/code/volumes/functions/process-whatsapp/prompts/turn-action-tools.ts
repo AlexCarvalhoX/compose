@@ -392,8 +392,8 @@ export function buildTurnActionTools(
         return ids.length ? { type: 'string', enum: ids } : { type: 'string' }
       })(),
       description: compact
-        ? 'IDs do catálogo pedidos na consulta (c* = categoria inteira, s* = subcategoria).'
-        : 'Recortes pedidos na fala, pelos IDs do catálogo da organização — um id por assunto citado ("gasolina e almoço" = dois ids). Pergunta sobre a categoria toda usa c*; sobre um tipo dentro dela, s*. Omita quando a pergunta for panorâmica.',
+        ? 'IDs do catálogo (prefira c* p/ termo amplo; s* só subcategoria exata).'
+        : 'IDs do catálogo da org (um por assunto). Para termo amplo (almoço, comida, combustível, diesel/gasolina), prefira a categoria geral c* (evita subcategoria vazia); use s* só se pedirem a subcategoria. Omita se panorâmica.',
     },
     reply: {
       type: 'string',
@@ -405,7 +405,7 @@ export function buildTurnActionTools(
       type: 'string',
       enum: ['day', 'month', 'range', 'all'],
       description: compact
-        ? 'Recorte temporal (day/month/range/all).'
+        ? 'Período: hoje=day, mês=month, janela=range, tudo=all.'
         : lean
         ? 'Recorte de tempo pedido na fala (regra ALCANCE DA CONSULTA do sistema): `day`, `month`, `range` ou `all`.'
         : 'Recorte de tempo pedido na fala: `day` (hoje), `month` (um mês), `range` (janela com início e fim, ex.: "últimos 90 dias", "de junho a agosto") ou `all` (tudo desde o começo, "desde que comecei", "histórico completo").',

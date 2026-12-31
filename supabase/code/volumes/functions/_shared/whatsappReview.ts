@@ -90,6 +90,7 @@ export type ReviewBatchDraft = {
     balance: number
     focus_category?: string | null
     focus_subcategory?: string | null
+    focuses?: Array<{ category: string; subcategory?: string | null }> | null
     focus_label?: string | null
     date_basis?: 'spend' | 'due' | null
   } | null

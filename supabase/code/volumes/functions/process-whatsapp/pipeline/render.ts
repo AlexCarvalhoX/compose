@@ -2810,15 +2810,18 @@ function renderQueryBody(
       // I.58 + I.76: janela real com preposição gramatical correta.
       const winLabel = formatPeriodPhrase(data.period ?? 'month', data.period_label, data.month)
 
-      // I.11c + I.58 + I.74: leitura leve com respiro, negrito nos valores,
-      // resumo por subcategoria + top 3 em categorias grandes (> 8) e Magic
-      // Link seguro (`mode: 'report'`, Move I.12).
+      // I.11c + I.58 + I.74 + I.77:
+      // - Resumo-primeiro com contagem, subcategorias e totais no WhatsApp.
+      // - Detalhado enxuto (5 por foco quando múltiplos, 8 quando foco único)
+      //   + Magic Link seguro (`mode: 'report'`, Move I.12) para ver tudo e PDF.
+      // - Nota factual honesta da categoria-mãe quando uma subcategoria volta zerada.
       if (Array.isArray(data.focuses) && data.focuses.length > 0) {
-        const ITEMS_PER_FOCUS = data.detailed ? 20 : 8
         const focuses = data.focuses as Array<any>
+        const isMulti = focuses.length > 1
+        const isDetailed = data.detailed === true
+        const ITEMS_PER_FOCUS = isDetailed ? (isMulti ? 5 : 8) : 8
         const winHeader = formatPeriodHeader(data.period ?? 'month', data.period_label, data.month)
         const magicLink: string | null = data.magic_link_url ?? null
-        const blocks: string[] = []
         const fmtSub = (cat: string, sub: string | null | undefined) => {
           if (!sub) return 'Geral'
           const k = `${cat}:${String(sub).toLowerCase()}`
@@ -2832,37 +2835,157 @@ function renderQueryBody(
           const card = showCard && it.card ? ` · ${it.card}` : ''
           return `• ${d ? `${d[3]}/${d[2]} ` : ''}${it.description} — *${brl(Number(it.amount || 0))}*${parc}${card}`
         }
-
-        for (const f of focuses) {
+        const fmtFocusName = (f: any) => {
           const subKey = `${f.focus_category}:${String(f.focus_subcategory ?? '').toLowerCase()}`
-          const nome = f.focus_subcategory
+          return f.focus_subcategory
             ? (opts?.subcategoryLabels?.[subKey] ?? humanizeTaxonomyLabel(String(f.focus_subcategory)) ?? String(f.focus_subcategory))
             : humanCat(String(f.focus_category))
-          if (!f.entries) {
-            blocks.push(focuses.length === 1
-              ? `Nada lançado em *${nome}* ${winLabel}. 🙂`
-              : `📊 *${nome}* — nada lançado ${winLabel}`)
-            continue
+        }
+        const fmtParentNote = (f: any, inline = false) => {
+          const ps = f.parent_summary as { category: string; total: number; entries: number; by_subcategory?: Array<{ subcategory: string | null; total: number; count: number }> } | undefined
+          if (!ps || !ps.entries) return ''
+          const pCat = humanCat(String(ps.category))
+          const countLabel = `${ps.entries} lançamento${ps.entries === 1 ? '' : 's'}`
+          const subs = Array.isArray(ps.by_subcategory) ? ps.by_subcategory : []
+          const subHint = !inline && subs.length > 0
+            ? `: ${subs.map((s) => `${fmtSub(String(ps.category), s.subcategory)} ${brl(Number(s.total || 0))}`).join(', ')}`
+            : ''
+          return inline
+            ? `_(em *${pCat}* você teve *${brl(Number(ps.total || 0))}* em ${countLabel})_`
+            : `_(Em *${pCat}* você teve *${brl(Number(ps.total || 0))}* em ${countLabel}${subHint}.)_`
+        }
+
+        // ── Múltiplos focos (Modelo A = resumo limpo · Modelo B = detalhado enxuto) ──
+        if (isMulti) {
+          const nonEmpty = focuses.filter((f) => Number(f.entries || 0) > 0)
+          const sumFocused = nonEmpty.reduce((s, f) => s + Number(f.total || 0), 0)
+          const sumEntries = nonEmpty.reduce((s, f) => s + Number(f.entries || 0), 0)
+          const blocks: string[] = []
+
+          if (!isDetailed) {
+            // Modelo A — Resumo-Primeiro
+            const headLines: string[] = [`📊 *Seus gastos* · ${winHeader}`]
+            for (const f of focuses) {
+              const nome = fmtFocusName(f)
+              if (!f.entries) {
+                const pNote = fmtParentNote(f, true)
+                blocks.push(pNote ? `*${nome}* — nada lançado ${winLabel}\n${pNote}` : `*${nome}* — nada lançado ${winLabel}`)
+                continue
+              }
+              const fLines: string[] = [
+                `*${nome}* — *${brl(Number(f.total || 0))}* _(${f.entries} lançamento${f.entries === 1 ? '' : 's'})_`,
+              ]
+              const bySub = Array.isArray(f.by_subcategory) ? f.by_subcategory as Array<{ subcategory: string | null; total: number; count: number }> : []
+              if (!f.focus_subcategory && bySub.length > 0) {
+                for (const s of bySub.slice(0, 5)) {
+                  fLines.push(`· ${fmtSub(String(f.focus_category), s.subcategory)} — *${brl(Number(s.total || 0))}* _(${s.count})_`)
+                }
+                if (bySub.length > 5) {
+                  const rest = bySub.slice(5)
+                  const restTotal = rest.reduce((acc, r) => acc + Number(r.total || 0), 0)
+                  fLines.push(`· Outras ${rest.length} — *${brl(restTotal)}*`)
+                }
+              } else if (f.focus_subcategory && Array.isArray(f.items) && f.entries <= 3) {
+                for (const it of f.items) fLines.push(fmtItem(it, false))
+              }
+              blocks.push(fLines.join('\n'))
+            }
+            const outParts = [headLines.join('\n'), '', blocks.join('\n\n')]
+            if (nonEmpty.length >= 2) {
+              outParts.push(
+                '',
+                '━━━━━━━━━━━━━━━',
+                `💰 *Soma dos ${nonEmpty.length}:* *${brl(sumFocused)}* _(${sumEntries} lançamento${sumEntries === 1 ? '' : 's'})_`,
+              )
+            }
+            if (magicLink) {
+              outParts.push(
+                '',
+                '👉 *Quer conferir lançamento por lançamento ou baixar em PDF?*',
+                magicLink,
+                '_(link seguro válido por 20 min)_',
+              )
+            }
+            return outParts.join('\n')
           }
 
-          const metaParts = [`${f.entries} lançamento${f.entries === 1 ? '' : 's'}`]
-          if (focuses.length === 1 && data.pct != null && Number(data.total) > 0) {
-            metaParts.push(`${data.pct}% do mês · compras feitas no mês`)
+          // Modelo B — Detalhado enxuto (até 5 por foco + Magic Link completo)
+          for (const f of focuses) {
+            const nome = fmtFocusName(f)
+            if (!f.entries) {
+              const pNote = fmtParentNote(f, true)
+              blocks.push(pNote ? `*${nome}* — nada lançado ${winLabel}\n${pNote}` : `*${nome}* — nada lançado ${winLabel}`)
+              continue
+            }
+            const items = Array.isArray(f.items) ? f.items as Array<any> : []
+            const shownItems = items.slice(0, ITEMS_PER_FOCUS)
+            const distinctCards = new Set(shownItems.map((it) => String(it.card ?? '').trim()).filter(Boolean))
+            const showCard = distinctCards.size > 1
+            const fLines: string[] = [
+              `*${nome}* — *${brl(Number(f.total || 0))}* _(${f.entries} lançamento${f.entries === 1 ? '' : 's'})_`,
+              ...shownItems.map((it) => fmtItem(it, showCard)),
+            ]
+            if (distinctCards.size === 1) {
+              fLines.push(`_Cartão: ${[...distinctCards][0]}_`)
+            }
+            if (items.length > ITEMS_PER_FOCUS) {
+              fLines.push(`_… +${items.length - ITEMS_PER_FOCUS} lançamentos no relatório completo_`)
+            }
+            blocks.push(fLines.join('\n'))
           }
-          const lines: string[] = [
-            `📊 *${nome}* · ${winHeader}`,
-            `*${brl(Number(f.total || 0))}* _(${metaParts.join(' · ')})_`,
+          const outParts = [
+            `📋 *Detalhamento* · ${winHeader}`,
+            '',
+            blocks.join('\n\n━━━━━━━━━━━━━━━\n\n'),
           ]
-          const prev = Number(data.previous_total ?? 0)
-          if (focuses.length === 1 && prev > 0) {
-            const diff = Number(f.total || 0) - prev
-            lines.push(`${diff <= 0 ? '📉' : '📈'} ${brl(Math.abs(diff))} ${diff > 0 ? 'a mais' : 'a menos'} que o mês passado`)
+          if (nonEmpty.length >= 2) {
+            outParts.push(
+              '',
+              '━━━━━━━━━━━━━━━',
+              `💰 *Total filtrado:* *${brl(sumFocused)}* _(${sumEntries} lançamento${sumEntries === 1 ? '' : 's'})_`,
+            )
           }
+          if (magicLink) {
+            outParts.push(
+              '',
+              `🔗 *Veja todos os ${sumEntries} lançamentos, filtre e baixe em PDF:*`,
+              magicLink,
+              '_(link seguro válido por 20 min)_',
+            )
+          }
+          return outParts.join('\n')
+        }
 
-          const bySub = Array.isArray(f.by_subcategory) ? f.by_subcategory as Array<{ subcategory: string | null; total: number; count: number }> : []
-          const useSummary = !f.focus_subcategory && !data.detailed && Number(f.entries) > 8 && bySub.length > 0
+        // ── Foco único (preserva Move I.74 + resumo de subcategoria grande) ──
+        const f = focuses[0]
+        const nome = fmtFocusName(f)
+        if (!f.entries) {
+          const pNote = fmtParentNote(f, false)
+          return pNote
+            ? `Nada lançado em *${nome}* ${winLabel}. 🙂\n\n${pNote}`
+            : `Nada lançado em *${nome}* ${winLabel}. 🙂`
+        }
 
-          if (useSummary) {
+        const metaParts = [`${f.entries} lançamento${f.entries === 1 ? '' : 's'}`]
+        if (data.pct != null && Number(data.total) > 0) {
+          metaParts.push(`${data.pct}% do mês · compras feitas no mês`)
+        }
+        const lines: string[] = [
+          `📊 *${nome}* · ${winHeader}`,
+          `*${brl(Number(f.total || 0))}* _(${metaParts.join(' · ')})_`,
+        ]
+        const prev = Number(data.previous_total ?? 0)
+        if (prev > 0) {
+          const diff = Number(f.total || 0) - prev
+          lines.push(`${diff <= 0 ? '📉' : '📈'} ${brl(Math.abs(diff))} ${diff > 0 ? 'a mais' : 'a menos'} que o mês passado`)
+        }
+
+        const bySub = Array.isArray(f.by_subcategory) ? f.by_subcategory as Array<{ subcategory: string | null; total: number; count: number }> : []
+        const isLargeCategorySummary = !f.focus_subcategory && !isDetailed && Number(f.entries) > 8 && bySub.length > 0
+        const isLargeSubcategorySummary = !!f.focus_subcategory && !isDetailed && Number(f.entries) > 8
+
+        if (isLargeCategorySummary || isLargeSubcategorySummary) {
+          if (isLargeCategorySummary) {
             lines.push('', '*Por subcategoria*')
             const topSubs = bySub.slice(0, 5)
             for (const s of topSubs) {
@@ -2873,39 +2996,42 @@ function renderQueryBody(
               const restTotal = rest.reduce((acc, r) => acc + Number(r.total || 0), 0)
               lines.push(`• Outras ${rest.length} — *${brl(restTotal)}*`)
             }
-            const topItems = Array.isArray(f.top_items) && f.top_items.length > 0
-              ? f.top_items as Array<any>
-              : (f.items as Array<any>).slice().sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 3)
-            if (topItems.length > 0) {
-              const distinctCards = new Set(topItems.map((it) => String(it.card ?? '').trim()).filter(Boolean))
-              const showCard = distinctCards.size > 1
-              lines.push('', '*Maiores gastos*')
-              for (const it of topItems) lines.push(fmtItem(it, showCard))
-            }
-          } else {
-            const shownItems = (f.items as Array<any>).slice(0, ITEMS_PER_FOCUS)
-            const distinctCards = new Set(shownItems.map((it) => String(it.card ?? '').trim()).filter(Boolean))
+          }
+          const topItems = Array.isArray(f.top_items) && f.top_items.length > 0
+            ? f.top_items as Array<any>
+            : (Array.isArray(f.items) ? (f.items as Array<any>).slice().sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 3) : [])
+          if (topItems.length > 0) {
+            const distinctCards = new Set(topItems.map((it) => String(it.card ?? '').trim()).filter(Boolean))
             const showCard = distinctCards.size > 1
-            lines.push('')
-            for (const it of shownItems) lines.push(fmtItem(it, showCard))
-            if (distinctCards.size === 1) {
-              lines.push(`_Cartão: ${[...distinctCards][0]}_`)
-            }
+            lines.push('', '*Maiores gastos*')
+            for (const it of topItems) lines.push(fmtItem(it, showCard))
           }
-
-          if (focuses.length === 1 && magicLink) {
-            lines.push(
-              '',
-              `👉 *Ver os ${f.entries} lançamentos e baixar PDF:*`,
-              magicLink,
-              '_(link seguro válido por 20 min)_',
-            )
-          } else if (!useSummary && f.items.length > ITEMS_PER_FOCUS) {
-            lines.push('', `_+${f.items.length - ITEMS_PER_FOCUS} no app, em Transações_`)
+        } else {
+          const items = Array.isArray(f.items) ? f.items as Array<any> : []
+          const shownItems = items.slice(0, ITEMS_PER_FOCUS)
+          const distinctCards = new Set(shownItems.map((it) => String(it.card ?? '').trim()).filter(Boolean))
+          const showCard = distinctCards.size > 1
+          lines.push('')
+          for (const it of shownItems) lines.push(fmtItem(it, showCard))
+          if (distinctCards.size === 1) {
+            lines.push(`_Cartão: ${[...distinctCards][0]}_`)
           }
-          blocks.push(lines.join('\n'))
+          if (items.length > ITEMS_PER_FOCUS) {
+            lines.push(magicLink
+              ? `_… +${items.length - ITEMS_PER_FOCUS} lançamentos no relatório completo_`
+              : `_+${items.length - ITEMS_PER_FOCUS} no app, em Transações_`)
+          }
         }
-        return blocks.join('\n\n━━━━━━━━━━━━━━━\n\n')
+
+        if (magicLink) {
+          lines.push(
+            '',
+            `👉 *Ver os ${f.entries} lançamentos e baixar PDF:*`,
+            magicLink,
+            '_(link seguro válido por 20 min)_',
+          )
+        }
+        return lines.join('\n')
       }
 
       if (data.empty) {

@@ -458,27 +458,80 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
       const single = filtersB.focus_category
         ? [{ category: String(filtersB.focus_category), subcategory: filtersB.focus_subcategory ? String(filtersB.focus_subcategory) : null }]
         : []
-      const wanted = multi.length > 0 ? multi : single
-      if (wanted.length > 0) {
+      const rawWanted = multi.length > 0 ? multi : single
+      if (rawWanted.length > 0) {
+        // Consolidação limpa: quando a IA devolve 2+ subcategorias da MESMA
+        // categoria-mãe (ex.: Restaurante + Lanche em "almoço"), ou a categoria
+        // inteira junto de uma subcategoria dela, consolidamos na categoria-mãe
+        // preservando a ordem da primeira ocorrência.
+        const byCat = new Map<string, Array<{ category: string; subcategory: string | null }>>()
+        for (const f of rawWanted) {
+          const cat = String(f.category)
+          const key = norm(cat)
+          const list = byCat.get(key) ?? []
+          list.push({ category: cat, subcategory: f.subcategory ? String(f.subcategory) : null })
+          byCat.set(key, list)
+        }
+        const wanted: Array<{ category: string; subcategory: string | null }> = []
+        const seenCat = new Set<string>()
+        for (const f of rawWanted) {
+          const cat = String(f.category)
+          const key = norm(cat)
+          if (seenCat.has(key)) continue
+          seenCat.add(key)
+          const group = byCat.get(key) ?? []
+          const hasParent = group.some((g) => !g.subcategory)
+          const distinctSubs = new Set(group.map((g) => norm(g.subcategory ?? '')).filter(Boolean))
+          if (hasParent || distinctSubs.size >= 2) {
+            wanted.push({ category: cat, subcategory: null })
+          } else {
+            wanted.push(group[0])
+          }
+        }
+
+        const buildSubBreakdown = (rows: any[]) => {
+          const subMap = new Map<string, { subcategory: string | null; total: number; count: number }>()
+          for (const r of rows) {
+            const rawSub = String(r.subcategoria ?? '').trim()
+            const key = norm(rawSub) || '__geral__'
+            const cur = subMap.get(key) ?? { subcategory: rawSub || null, total: 0, count: 0 }
+            cur.total += Number(r.purchase_total || 0)
+            cur.count += 1
+            subMap.set(key, cur)
+          }
+          return [...subMap.values()].sort((a, b) => b.total - a.total)
+        }
+
         const focuses = wanted.map((f) => {
           const rows = data.filter(matchesFocus(f))
           const items = toItems(rows)
-          const subMap = new Map<string, { subcategory: string | null; total: number; count: number }>()
-          if (!f.subcategory) {
-            for (const r of rows) {
-              const rawSub = String(r.subcategoria ?? '').trim()
-              const key = norm(rawSub) || '__geral__'
-              const cur = subMap.get(key) ?? { subcategory: rawSub || null, total: 0, count: 0 }
-              cur.total += Number(r.purchase_total || 0)
-              cur.count += 1
-              subMap.set(key, cur)
-            }
-          }
-          const by_subcategory = [...subMap.values()].sort((a, b) => b.total - a.total)
+          const by_subcategory = !f.subcategory ? buildSubBreakdown(rows) : []
           const top_items = items
             .slice()
             .sort((a, b) => b.amount - a.amount)
             .slice(0, 3)
+
+          // Nota factual honesta: se pediu subcategoria específica e ela veio
+          // zerada, mas a categoria-mãe tem gastos no período, devolvemos o
+          // resumo real da categoria-mãe sem atribuir à subcategoria vazia.
+          let parent_summary: {
+            category: string
+            total: number
+            entries: number
+            by_subcategory: Array<{ subcategory: string | null; total: number; count: number }>
+          } | null = null
+          if (f.subcategory && rows.length === 0) {
+            const parentRows = data.filter((r: any) => norm(String(r.categoria ?? '')) === norm(f.category))
+            if (parentRows.length > 0) {
+              parent_summary = {
+                category: f.category,
+                total: sumOf(parentRows),
+                entries: parentRows.length,
+                by_subcategory: buildSubBreakdown(parentRows).slice(0, 3),
+              }
+            }
+          }
+
           return {
             focus_category: String(f.category),
             focus_subcategory: f.subcategory ? String(f.subcategory) : null,
@@ -487,6 +540,7 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
             items,
             by_subcategory,
             top_items,
+            ...(parent_summary ? { parent_summary } : {}),
           }
         })
         const monthTotal = sumOf(data)
@@ -499,23 +553,36 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
           previousTotal = sumOf(prev.filter(matchesFocus(wanted[0])))
         }
 
-        // Move I.74: reaproveita o Magic Link seguro (`mode: 'report'`, Move I.12)
-        // para categoria/subcategoria com > 8 lançamentos ou pedido detalhado.
+        // Move I.74 + I.77: reaproveita o Magic Link seguro (`mode: 'report'`, Move I.12)
+        // para categoria/subcategoria única (> 8 ou detalhado) E para múltiplos focos (> 5 ou detalhado).
         let magic_link_url: string | null = null
         let magic_link_expires_at: string | null = null
+        const nonEmptyFocuses = focuses.filter((f) => f.entries > 0)
+        const totalFocusEntries = nonEmptyFocuses.reduce((s, f) => s + f.entries, 0)
+        const totalFocusExpenses = nonEmptyFocuses.reduce((s, f) => s + f.total, 0)
         const primaryFocus = focuses.length === 1 ? focuses[0] : null
-        const wantsCategoryReport = !!primaryFocus && (primaryFocus.entries > 8 || (filtersB.detailed === true && primaryFocus.entries > 0))
+        const wantsCategoryReport = focuses.length === 1
+          ? !!primaryFocus && (primaryFocus.entries > 8 || (filtersB.detailed === true && primaryFocus.entries > 0))
+          : (totalFocusEntries > 5 || (filtersB.detailed === true && totalFocusEntries > 0))
         const reportPhone = String((input as any).phone ?? '').trim()
-        if (wantsCategoryReport && reportPhone && (input as any).user_id) {
+        if (wantsCategoryReport && nonEmptyFocuses.length > 0 && reportPhone && (input as any).user_id) {
           try {
             const nowIso = new Date().toISOString()
+            const reportFocuses = nonEmptyFocuses.map((f) => ({
+              category: f.focus_category,
+              subcategory: f.focus_subcategory,
+            }))
+            const targetKeyFocusPart = reportFocuses
+              .map((f) => `${norm(f.category)}:${norm(f.subcategory ?? '')}`)
+              .sort()
+              .join('|')
             const session = await createWhatsappReviewSession({
               supabase,
               organizationId: organization_id,
               userId: String((input as any).user_id),
               phone: reportPhone,
               source: 'report',
-              targetKey: `report:cat:${win.period}:${win.start}:${win.endExclusive}:${primaryFocus.focus_category}:${primaryFocus.focus_subcategory ?? ''}`,
+              targetKey: `report:cat:${win.period}:${win.start}:${win.endExclusive}:${targetKeyFocusPart}`,
               draft: {
                 draft_id: `report_cat_${Date.now()}`,
                 source: 'text',
@@ -531,21 +598,22 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
                   to: lastInclusiveDay(win.endExclusive),
                   to_exclusive: win.endExclusive,
                   tipo: 'despesa',
-                  total_count: primaryFocus.entries,
-                  total_expenses: primaryFocus.total,
+                  total_count: totalFocusEntries,
+                  total_expenses: totalFocusExpenses,
                   total_incomes: 0,
-                  balance: -primaryFocus.total,
-                  focus_category: primaryFocus.focus_category,
-                  focus_subcategory: primaryFocus.focus_subcategory,
+                  balance: -totalFocusExpenses,
+                  focus_category: focuses.length === 1 && primaryFocus ? primaryFocus.focus_category : null,
+                  focus_subcategory: focuses.length === 1 && primaryFocus ? primaryFocus.focus_subcategory : null,
+                  focuses: reportFocuses,
                   focus_label: null,
                   date_basis: 'spend',
                 },
                 items: [],
                 summary: {
-                  count: primaryFocus.entries,
-                  expense_count: primaryFocus.entries,
+                  count: totalFocusEntries,
+                  expense_count: totalFocusEntries,
                   income_count: 0,
-                  total_expense_amount: primaryFocus.total,
+                  total_expense_amount: totalFocusExpenses,
                   total_income_amount: 0,
                 },
               },
@@ -559,7 +627,7 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
 
         console.info('[v3_query_topic_handled]', JSON.stringify({
           topic: 'category_breakdown', month, period: win.period, focuses: focuses.length,
-          entries: focuses.reduce((s, f) => s + f.entries, 0),
+          entries: totalFocusEntries,
           magic_link: !!magic_link_url,
         }))
         return {
@@ -571,6 +639,7 @@ async function executeQuery(input: ExecuteInput, intent: QueryIntent): Promise<E
             ...windowMeta,
             focuses,
             total: monthTotal,
+            total_focus_entries: totalFocusEntries,
             pct: win.period === 'month' && focuses.length === 1 && monthTotal > 0
               ? Math.round((focuses[0].total / monthTotal) * 100)
               : null,
