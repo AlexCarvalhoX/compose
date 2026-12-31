@@ -16,7 +16,7 @@ export interface DiscoverItem {
   is_paid?: boolean
 }
 
-export type DiscoverKind = 'future_due' | 'batch' | 'photo' | 'income'
+export type DiscoverKind = 'future_due' | 'batch' | 'monthly_report' | 'photo' | 'income'
 
 const ONE_YEAR = 365 * 24 * 60 * 60
 
@@ -35,6 +35,8 @@ export function pickDiscoverTip(args: {
   items: DiscoverItem[]
   source: string
   textEntriesCount?: number
+  monthEntriesCount?: number
+  hasQueriedBefore?: boolean
   today?: string
 }): { kind: DiscoverKind; text: string } | null {
   const today = args.today ?? todayBRT()
@@ -54,6 +56,17 @@ export function pickDiscoverTip(args: {
   if (items.length >= 3) {
     return { kind: 'batch', text: '💡 Quer o total do que falta pagar? Me pergunta _quanto tenho pra pagar esse mês?_' }
   }
+  const dayOfMonth = Number(today.slice(8, 10)) || 0
+  if (
+    items.length > 0 &&
+    args.hasQueriedBefore === false &&
+    (dayOfMonth >= 25 || (args.monthEntriesCount ?? 0) >= 5)
+  ) {
+    return {
+      kind: 'monthly_report',
+      text: '💡 Fechando o mês? Você pode me perguntar _"quanto gastei esse mês?"_ ou _"me manda meu relatório detalhado do mês"_ — eu te passo o resumo na hora e o link seguro pra conferir tudo e baixar em PDF.',
+    }
+  }
   if (args.source === 'text' && (args.textEntriesCount ?? 0) >= 5) {
     return { kind: 'photo', text: '💡 Também leio foto de cupom e áudio. Manda do jeito que for mais fácil.' }
   }
@@ -72,10 +85,40 @@ export function discoverTipCandidate(supabase: any, args: {
   items: DiscoverItem[]
   source: string
   textEntriesCount?: number
+  monthEntriesCount?: number
+  hasQueriedBefore?: boolean
+  today?: string
 }): () => Promise<string> {
   return async () => {
-    const tip = pickDiscoverTip(args)
-    if (!tip || !args.phone) return ''
+    if (!args.phone) return ''
+    let hasQueriedBefore = args.hasQueriedBefore
+    let monthEntriesCount = args.monthEntriesCount
+    const today = args.today ?? todayBRT()
+    const dayOfMonth = Number(today.slice(8, 10)) || 0
+
+    // Só consulta o banco quando a vaga do rodapé chegou e não há dica de maior prioridade.
+    const needsReportCheck = hasQueriedBefore === undefined && args.items.length > 0 && args.organization_id
+    if (needsReportCheck && (dayOfMonth >= 25 || (monthEntriesCount ?? 0) >= 5)) {
+      try {
+        const { count, error } = await supabase
+          .from('whatsapp_turn_artifacts')
+          .select('id', { count: 'exact', head: true })
+          .eq('organization_id', String(args.organization_id))
+          .eq('extracted->plan->>action', 'consultar')
+        // Fail-closed: em erro de leitura, não presume que a pessoa nunca consultou.
+        hasQueriedBefore = error ? true : (count ?? 0) > 0
+      } catch {
+        hasQueriedBefore = true
+      }
+    }
+
+    const tip = pickDiscoverTip({
+      ...args,
+      today,
+      hasQueriedBefore,
+      monthEntriesCount,
+    })
+    if (!tip) return ''
     const allowed = await claimNotice(supabase, {
       organization_id: String(args.organization_id ?? ''),
       phone: String(args.phone),

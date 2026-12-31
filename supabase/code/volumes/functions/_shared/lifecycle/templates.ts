@@ -1095,18 +1095,20 @@ function renderFeatureDiscovery(payload: any, facts: MemoryFactsMap): RenderedMe
       ],
     },
     financial_queries: {
-      title: 'Pergunte sobre o seu dinheiro',
-      route: '/assistente',
+      title: 'Feche o mês pelo WhatsApp',
+      route: '/transacoes',
       lines: [
         hi,
         '',
-        '💬 *Sabia que você pode tirar dúvidas sobre suas contas aqui no WhatsApp?*',
+        '📊 *Sabia que dá pra fechar o mês conversando comigo aqui no WhatsApp?*',
         '',
         topCat
-          ? `Você pode perguntar coisas como _"quanto gastei com ${topCat} este mês?"_ ou _"quais contas vencem essa semana?"_.`
-          : 'Você pode perguntar coisas como _"quanto gastei no mercado este mês?"_ ou _"quais contas vencem essa semana?"_.',
+          ? `Você pode perguntar coisas como _"quanto gastei com ${topCat} este mês?"_ ou _"me manda meu relatório detalhado do mês"_.`
+          : 'Você pode perguntar coisas como _"quanto gastei este mês?"_ ou _"me manda meu relatório detalhado do mês"_.',
         '',
-        '👉 *Testa agora:* me faz uma pergunta sobre o seu mês.',
+        'Eu te respondo na hora com o resumo, a quantidade de lançamentos e um link seguro pra abrir no app, conferir tudo e baixar em PDF. ✨',
+        '',
+        '👉 *Testa agora:* me pergunta como fechou o seu mês.',
       ],
     },
     goals_dreams: {

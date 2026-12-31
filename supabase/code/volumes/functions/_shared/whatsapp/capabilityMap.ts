@@ -1567,6 +1567,25 @@ const APP_ONLY: Capability[] = [
     system_executes: 'Redireciona com acolhimento; nenhuma data é alterada.',
   },
   {
+    id: 'app_only.export_report_pdf',
+    category: 'app_only',
+    surface: 'app_only',
+    app_url: 'app-axia.com.br/transacoes',
+    whatsapp_shortcut: 'peça o relatório aqui no WhatsApp que eu mando o link seguro com o botão PDF lá dentro',
+    trigger_examples: [
+      'manda o relatório em pdf',
+      'cadê o arquivo pdf?',
+      'exportar extrato em pdf',
+    ],
+    required_payload: [],
+    optional_payload: [],
+    behavior_rules: [
+      'A Axia não envia arquivo PDF anexado diretamente no WhatsApp.',
+      'Quando a pessoa pedir arquivo/exportação em PDF, explique com calma que o botão PDF fica dentro do link seguro do relatório (que ela pode pedir aqui mesmo) ou na tela de Transações.',
+    ],
+    system_executes: 'Acolhe e explica que o PDF é gerado dentro do link seguro do relatório; nenhum arquivo é anexado.',
+  },
+  {
     // 10/08/2026 (trace 5ecd996d): "Paguei em dinheiro à vista" morreu em
     // `empty_edit_changes` porque o modelo inventou o campo `payment_method`.
     // O produto mapeia gasto, receita e fatura de cartão — meio de pagamento
