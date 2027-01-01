@@ -51,10 +51,21 @@ export type TurnMemoryRefStatus = 'live' | 'cancelled' | 'deleted' | 'unknown'
 const REF_CHECK_LIMIT = 200
 const MUTATING_ACTIONS = new Set(['editar', 'cancelar', 'desfazer'])
 
+function batchSnapshots(state: Record<string, unknown> | null | undefined): Array<Record<string, unknown>> {
+  const raw = state?.__batch
+  return Array.isArray(raw)
+    ? raw.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+    : []
+}
+
 function memoryRefIds(m: TurnMemoryRow): string[] {
   const ids = [...(m.entry_refs ?? [])]
   const beforeId = String(m.before_state?.id ?? '')
   if (beforeId) ids.push(beforeId)
+  for (const item of batchSnapshots(m.before_state)) {
+    const id = String(item.id ?? '')
+    if (id) ids.push(id)
+  }
   return ids
 }
 
@@ -113,25 +124,33 @@ export async function reconcileTurnMemory(args: {
   }
 }
 
-/** Todos os alvos conferidos desta memória estão indisponíveis para alteração. */
-function memoryTargetUnavailable(m: TurnMemoryRow): boolean {
-  if (!m.ref_status) return false
+/** Define se esta memória ainda pode ser desfeita com segurança. */
+function canUndoMemory(m: TurnMemoryRow): boolean {
+  if (!m.ref_status) return true
   const states = Object.values(m.ref_status)
-  return states.length > 0 && states.every((s) => s !== 'live')
+  if (states.length === 0) return true
+  if (states.some((s) => s === 'deleted' || s === 'unknown')) return false
+  if (m.action === 'cancelar') return states.some((s) => s === 'cancelled')
+  return states.some((s) => s === 'live')
 }
 
 /** Linha factual de disponibilidade dos lançamentos desta memória. */
 function describeAvailability(m: TurnMemoryRow, indexById?: Map<string, number>): string | null {
   if (!m.ref_status) return null
   const editable = new Set<number>()
-  let outside = 0, removed = 0, unknown = 0
+  let outside = 0, cancelled = 0, removed = 0, unknown = 0
   for (const [id, state] of Object.entries(m.ref_status)) {
     if (state === 'live') {
       const index = indexById?.get(id)
       if (index) editable.add(index)
       else outside++
-    } else if (state === 'unknown') unknown++
-    else removed++
+    } else if (state === 'cancelled' && m.action === 'cancelar') {
+      cancelled++
+    } else if (state === 'unknown') {
+      unknown++
+    } else {
+      removed++
+    }
   }
   const parts: string[] = []
   if (editable.size) {
@@ -139,6 +158,7 @@ function describeAvailability(m: TurnMemoryRow, indexById?: Map<string, number>)
     parts.push(`alvo editável ${list.slice(0, 12).map((i) => `#${i}`).join(', ')}${list.length > 12 ? '…' : ''}`)
   }
   if (outside) parts.push(`${outside > 1 ? `${outside} ` : ''}fora da lista editável atual`)
+  if (cancelled) parts.push(`${cancelled > 1 ? `${cancelled} cancelados` : 'cancelado'} (reversível via desfazer)`)
   if (removed) parts.push(`${removed > 1 ? `${removed} removidos` : 'removido'} — não editável`)
   if (unknown) parts.push(`${unknown > 1 ? `${unknown} com ` : ''}situação não confirmada — não editável`)
   return parts.length ? `  lançamento: ${parts.join(' · ')}` : null
@@ -149,8 +169,9 @@ const SNAPSHOT_FIELDS = [
   'id',
   // Org da linha: com 2+ espaços o "desfaz isso" precisa saber EM QUE espaço
   // o alvo está (Move I.16, Etapa B). changesFromSnapshot tem whitelist —
-  // organization_id NUNCA vira campo editável.
+  // organization_id e origin_transaction_id NUNCA viram campos editáveis.
   'organization_id',
+  'origin_transaction_id',
   'descricao',
   'valor',
   'categoria',
@@ -177,6 +198,32 @@ export function snapshotEntry(
   }
   if (table) out.__table = table
   return Object.keys(out).length ? out : null
+}
+
+/**
+ * Empacota 1 item (mesmo formato legado) ou 2+ itens em `__batch` para que
+ * `desfazer` restaure cancelamentos/edições em lote de forma atômica.
+ */
+export function snapshotBatch(
+  items: Array<{
+    row: Record<string, unknown> | null | undefined
+    table?: 'contas_pagar' | 'contas_receber' | null
+  }>,
+): Record<string, unknown> | null {
+  const snaps = items
+    .map((item) => snapshotEntry(item.row, item.table ?? null))
+    .filter((s): s is Record<string, unknown> => s !== null)
+  if (snaps.length === 0) return null
+  if (snaps.length === 1) return snaps[0]
+  return { ...snaps[0], __batch: snaps }
+}
+
+export function extractUndoSnapshots(
+  state: Record<string, unknown> | null | undefined,
+): Array<Record<string, unknown>> {
+  if (!state || typeof state !== 'object') return []
+  const batch = batchSnapshots(state)
+  return batch.length > 0 ? batch : [state]
 }
 
 /**
@@ -338,9 +385,17 @@ export function findUndoCandidate(
   for (const m of memories) {
     if (m.undone_at) continue
     if (!m.before_state) continue
-    // Lançamento removido ou de situação não confirmada não se restaura.
-    if (memoryTargetUnavailable(m)) continue
-    if (entryId && !m.entry_refs.includes(entryId) && String(m.before_state.id ?? '') !== entryId) continue
+    // Lançamento removido/não confirmado não se restaura; cancelado é reversível
+    // quando a própria ação registrada nesta memória foi `cancelar`.
+    if (!canUndoMemory(m)) continue
+    if (entryId) {
+      const batchIds = batchSnapshots(m.before_state).map((s) => String(s.id ?? ''))
+      if (
+        !m.entry_refs.includes(entryId) &&
+        String(m.before_state.id ?? '') !== entryId &&
+        !batchIds.includes(entryId)
+      ) continue
+    }
     return m
   }
   return null
@@ -367,4 +422,8 @@ export function changesFromSnapshot(state: Record<string, unknown>): Record<stri
 
 export function describeUndo(state: Record<string, unknown> | null): string {
   return describeSnapshot(state)
+}
+
+export function describeUndoBatch(states: Array<Record<string, unknown>>): string {
+  return states.map((s, i) => `${i + 1}. ${describeSnapshot(s)}`).join('\n')
 }

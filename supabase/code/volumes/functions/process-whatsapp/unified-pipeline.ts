@@ -56,6 +56,8 @@ import { parseAudioDataUri } from './pipeline/audioPayload.ts'
 import {
   changesFromSnapshot,
   describeUndo,
+  describeUndoBatch,
+  extractUndoSnapshots,
   findUndoCandidate,
   recordTurnMemory,
   snapshotEntry,
@@ -1633,28 +1635,71 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
         reply = 'Não encontrei nenhuma alteração recente pra reverter aqui. 🙂\n\nSe quiser, me diga o que ficou errado que eu ajusto.'
         return output()
       }
-      const targetId = String(candidate.before_state.id ?? '')
-      const targetTable = String(candidate.before_state.__table ?? 'contas_pagar') as 'contas_pagar' | 'contas_receber'
-      const { data: current } = await input.supabase
-        .from(targetTable)
-        .select('updated_at')
-        .eq('id', targetId)
-        .eq('organization_id', input.organization_id as string)
-        .maybeSingle()
-      const { error: undoError } = await input.supabase.rpc('commit_whatsapp_financial_turn', {
-        p_organization_id: input.organization_id,
-        p_user_id: input.user_id,
-        p_entries: [{
-          operation: 'update',
-          target_id: targetId,
-          target_table: targetTable,
-          expected_updated_at: current?.updated_at ?? null,
-          changes: changesFromSnapshot(candidate.before_state),
-        }],
-      })
-      if (undoError) {
+      const snaps = extractUndoSnapshots(candidate.before_state)
+        .filter((s) => String(s.id ?? '').trim().length > 0)
+      if (!snaps.length) {
+        finalStage = 'undo_nothing_to_revert'
+        finalStatus = 'success'
+        reply = 'Não encontrei nenhuma alteração recente pra reverter aqui. 🙂\n\nSe quiser, me diga o que ficou errado que eu ajusto.'
+        return output()
+      }
+      const byOrg = new Map<string, Array<Record<string, unknown>>>()
+      for (const snap of snaps) {
+        const orgId = String(snap.organization_id ?? input.organization_id ?? '')
+        if (!orgId) continue
+        const list = byOrg.get(orgId) ?? []
+        list.push(snap)
+        byOrg.set(orgId, list)
+      }
+      const restoredIds: string[] = []
+      let undoErrMsg: string | null = null
+      for (const [orgId, orgSnaps] of byOrg.entries()) {
+        const entries: Array<Record<string, unknown>> = []
+        for (const snap of orgSnaps) {
+          const targetId = String(snap.id ?? '')
+          const targetTable = String(snap.__table ?? 'contas_pagar') as 'contas_pagar' | 'contas_receber'
+          const { data: current } = await input.supabase
+            .from(targetTable)
+            .select('updated_at')
+            .eq('id', targetId)
+            .eq('organization_id', orgId)
+            .maybeSingle()
+          entries.push({
+            operation: 'update',
+            target_id: targetId,
+            target_table: targetTable,
+            expected_updated_at: current?.updated_at ?? null,
+            changes: changesFromSnapshot(snap),
+          })
+          restoredIds.push(targetId)
+        }
+        const { error: undoError } = await input.supabase.rpc('commit_whatsapp_financial_turn', {
+          p_organization_id: orgId,
+          p_user_id: input.user_id,
+          p_entries: entries,
+        })
+        if (undoError) {
+          undoErrMsg = undoError.message
+          break
+        }
+        if (candidate.action === 'cancelar') {
+          const originIds = Array.from(new Set(
+            orgSnaps
+              .map((s) => String(s.origin_transaction_id ?? '').trim())
+              .filter(Boolean),
+          ))
+          if (originIds.length > 0) {
+            await input.supabase
+              .from('transactions')
+              .update({ status: 'approved', updated_at: new Date().toISOString() })
+              .in('id', originIds)
+              .eq('organization_id', orgId)
+          }
+        }
+      }
+      if (undoErrMsg) {
         finalStage = 'undo_failed'
-        trace.metadata.undo_error = undoError.message
+        trace.metadata.undo_error = undoErrMsg
         reply = 'Tentei reverter aqui e não consegui concluir. Me diga como o lançamento deve ficar que eu ajusto na mão.'
         return output()
       }
@@ -1662,12 +1707,14 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
         .from('whatsapp_turn_memory')
         .update({ undone_at: new Date().toISOString() })
         .eq('id', candidate.id)
-      memory.entryRefs = [targetId]
+      memory.entryRefs = restoredIds
       memory.before = candidate.after_state ?? null
       memory.after = candidate.before_state
       finalStage = 'undo_success'
       finalStatus = 'success'
-      reply = `↩️ *Voltei como estava*\n\n${describeUndo(candidate.before_state)}`
+      reply = snaps.length === 1
+        ? `↩️ *Voltei como estava*\n\n${describeUndo(snaps[0])}`
+        : `↩️ *Voltei como estavam (${snaps.length})*\n\n${describeUndoBatch(snaps)}`
       return output()
     }
 
@@ -1723,8 +1770,12 @@ async function runUnifiedPipelineInner(input: UnifiedPipelineInput): Promise<Uni
       ].filter(Boolean)
       trace.metadata.entry_refs = entryRefs
       memory.entryRefs = entryRefs.map(String)
-      memory.before = snapshotEntry(committed.before_state, committed.target_table ?? null)
-      memory.after = snapshotEntry(committed.after_state, committed.target_table ?? null)
+      memory.before = Array.isArray((committed.before_state as Record<string, unknown> | null)?.__batch)
+        ? (committed.before_state as Record<string, unknown>)
+        : snapshotEntry(committed.before_state, committed.target_table ?? null)
+      memory.after = Array.isArray((committed.after_state as Record<string, unknown> | null)?.__batch)
+        ? (committed.after_state as Record<string, unknown>)
+        : snapshotEntry(committed.after_state, committed.target_table ?? null)
       try {
         await input.supabase.from('whatsapp_turn_artifacts').upsert({
           // Identidade ESTÁVEL: uma mensagem = um artefato. Com o trace_id no

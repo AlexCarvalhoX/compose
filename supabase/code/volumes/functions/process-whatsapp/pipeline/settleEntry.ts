@@ -78,6 +78,9 @@ export async function settleEntry(args: {
     return { kind: 'direction_mismatch', direction, description }
   }
 
+  // Cancelado não é baixa de fatura nem de conta — checar antes do cartão.
+  if (String(target.status ?? '').toLowerCase() === 'cancelado') return { kind: 'no_target' }
+
   // Compra no cartão: quem é paga é a fatura. Mexer na linha quebra a fatura.
   if (!isIncome && target.credit_card_id) return { kind: 'card_purchase', description }
 

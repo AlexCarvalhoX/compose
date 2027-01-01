@@ -7,6 +7,8 @@ import { refundCredits, maybeAlertAiCreditThreshold } from '../_shared/ai-billin
 import { assertAiConsent } from '../_shared/aiConsent.ts'
 import { CREDIT_ADDON_MIN_PRICE_BRL } from '../_shared/pricing.ts'
 import { currentMonthBRT } from '../_shared/dateUtils.ts'
+import { fetchAllRows } from '../_shared/fetchAllRows.ts'
+import { computeMonthlyInsightFacts } from './facts.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -17,11 +19,6 @@ const GENERATOR_VERSION = 3
 
 function formatBRL(v: number): string {
   return 'R$ ' + v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
-interface Fact {
-  text: string
-  type: 'positive' | 'negative' | 'neutral' | 'warning'
 }
 
 Deno.serve(async (req) => {
@@ -161,16 +158,45 @@ Deno.serve(async (req) => {
     threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3)
     const since = threeMonthsAgo.toISOString().split('T')[0]
 
-    const [pagarCurrentRes, pagarHistRes, receberCurrentRes, receberHistRes, summariesRes, investRes, goalsRes] = await Promise.all([
-      // Current month data for facts
-      adminClient.from('contas_pagar').select('valor, categoria, status, data_vencimento').eq('organization_id', orgId).gte('data_vencimento', currentMonthStart).lt('data_vencimento', currentMonthEnd).limit(500),
+    const [pagarCurrentRes, pagarHistRes, receberCurrentRes, receberHistRes, summariesRes, investRes, goalsRes, catsRes] = await Promise.all([
+      // Current month data for facts (paginated, excluding cancelled)
+      fetchAllRows<any>(() => adminClient
+        .from('contas_pagar')
+        .select('id, valor, categoria, status, data_vencimento')
+        .eq('organization_id', orgId)
+        .neq('status', 'cancelado')
+        .gte('data_vencimento', currentMonthStart)
+        .lt('data_vencimento', currentMonthEnd)
+        .order('id', { ascending: true })),
       // 3-month history for trends only
-      adminClient.from('contas_pagar').select('valor, categoria, status, data_vencimento').eq('organization_id', orgId).gte('data_vencimento', since).lt('data_vencimento', currentMonthStart).limit(500),
-      adminClient.from('contas_receber').select('valor, categoria, status, data_vencimento, data_recebimento').eq('organization_id', orgId).gte('data_vencimento', currentMonthStart).lt('data_vencimento', currentMonthEnd).limit(500),
-      adminClient.from('contas_receber').select('valor, categoria, status, data_vencimento, data_recebimento').eq('organization_id', orgId).gte('data_vencimento', since).lt('data_vencimento', currentMonthStart).limit(500),
+      fetchAllRows<any>(() => adminClient
+        .from('contas_pagar')
+        .select('id, valor, categoria, status, data_vencimento')
+        .eq('organization_id', orgId)
+        .neq('status', 'cancelado')
+        .gte('data_vencimento', since)
+        .lt('data_vencimento', currentMonthStart)
+        .order('id', { ascending: true })),
+      fetchAllRows<any>(() => adminClient
+        .from('contas_receber')
+        .select('id, valor, categoria, status, data_vencimento, data_recebimento')
+        .eq('organization_id', orgId)
+        .neq('status', 'cancelado')
+        .gte('data_vencimento', currentMonthStart)
+        .lt('data_vencimento', currentMonthEnd)
+        .order('id', { ascending: true })),
+      fetchAllRows<any>(() => adminClient
+        .from('contas_receber')
+        .select('id, valor, categoria, status, data_vencimento, data_recebimento')
+        .eq('organization_id', orgId)
+        .neq('status', 'cancelado')
+        .gte('data_vencimento', since)
+        .lt('data_vencimento', currentMonthStart)
+        .order('id', { ascending: true })),
       adminClient.from('financial_summaries').select('*').eq('organization_id', orgId).eq('period', 'monthly').order('period_date', { ascending: false }).limit(6),
       adminClient.from('investments').select('type, current_value, initial_value, is_active, category').eq('organization_id', orgId).eq('is_active', true).limit(50),
       adminClient.from('goals').select('title, target_amount, current_amount, deadline, is_completed').eq('organization_id', orgId).eq('is_completed', false).limit(10),
+      adminClient.rpc('get_categories_for_org', { p_org_id: orgId }),
     ])
 
     const contasPagarCurrent: any[] = pagarCurrentRes.data || []
@@ -179,102 +205,26 @@ Deno.serve(async (req) => {
     const goals: any[] = goalsRes.data || []
     const summaries: any[] = summariesRes.data || []
 
-    // ===== FACTS-FIRST: Pre-calculate deterministic facts (CURRENT MONTH ONLY) =====
-    const billsPaid = contasPagarCurrent.filter(cp => cp.status === 'pago').reduce((s, cp) => s + Number(cp.valor), 0)
-    const billsPending = contasPagarCurrent.filter(cp => cp.status === 'pendente').reduce((s, cp) => s + Number(cp.valor), 0)
-    const billsOverdue = contasPagarCurrent.filter(cp => cp.status === 'vencido').reduce((s, cp) => s + Number(cp.valor), 0)
-    const incomeReceived = contasReceberCurrent.filter(cr => cr.status === 'recebido').reduce((s, cr) => s + Number(cr.valor), 0)
-    const incomePending = contasReceberCurrent.filter(cr => cr.status === 'pendente').reduce((s, cr) => s + Number(cr.valor), 0)
-
-    // Top expense categories (current month only)
-    const expByCat: Record<string, number> = {}
-    for (const cp of contasPagarCurrent) {
-      if (!cp.categoria) continue
-      expByCat[cp.categoria] = (expByCat[cp.categoria] || 0) + Number(cp.valor)
-    }
-    const totalExpenses = billsPaid + billsPending + billsOverdue
-    const topCategories = Object.entries(expByCat)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .filter(([, v]) => v > 0)
-
-    // Portfolio
-    const portfolioValue = investments.reduce((s, inv) => s + Number(inv.current_value || 0), 0)
-    const portfolioCost = investments.reduce((s, inv) => s + Number(inv.initial_value || 0), 0)
-    const portfolioReturn = portfolioCost > 0 ? ((portfolioValue - portfolioCost) / portfolioCost) * 100 : 0
-
-    // Monthly trend (need at least 2 months)
-    const sortedSummaries = [...summaries].sort((a, b) => a.period_date.localeCompare(b.period_date))
-
-    // Build facts list
-    const facts: Fact[] = []
-
-    // Income facts (current month)
-    if (incomeReceived > 0) {
-      facts.push({ text: `Receitas recebidas este mês: ${formatBRL(incomeReceived)}.`, type: 'positive' })
-    }
-    if (incomePending > 0) {
-      facts.push({ text: `Receitas pendentes este mês: ${formatBRL(incomePending)}.`, type: 'neutral' })
-    }
-
-    // Expense facts (current month)
-    if (billsPaid > 0) {
-      facts.push({ text: `Despesas pagas este mês: ${formatBRL(billsPaid)}.`, type: 'neutral' })
-    }
-    if (billsPending > 0) {
-      facts.push({ text: `Despesas pendentes este mês: ${formatBRL(billsPending)}.`, type: 'warning' })
-    }
-    if (billsOverdue > 0) {
-      facts.push({ text: `Despesas vencidas este mês: ${formatBRL(billsOverdue)}.`, type: 'negative' })
-    }
-
-    // Balance (current month)
-    if (incomeReceived > 0 && billsPaid > 0) {
-      const balance = incomeReceived - billsPaid
-      facts.push({
-        text: `Saldo efetivo do mês (recebido - pago): ${formatBRL(balance)}.`,
-        type: balance >= 0 ? 'positive' : 'negative'
-      })
-    }
-
-    // Top categories (only if we have real data)
-    if (topCategories.length > 0 && totalExpenses > 0) {
-      const topCatText = topCategories
-        .map(([cat, val]) => `${cat}: ${formatBRL(val)} (${Math.round((val / totalExpenses) * 100)}%)`)
-        .join('; ')
-      facts.push({ text: `Maiores categorias de despesa este mês: ${topCatText}.`, type: 'neutral' })
-    }
-
-    // Monthly trend
-    if (sortedSummaries.length >= 2) {
-      const latest = sortedSummaries[sortedSummaries.length - 1]
-      const previous = sortedSummaries[sortedSummaries.length - 2]
-      const expChange = (Number(latest.total_despesas) || 0) - (Number(previous.total_despesas) || 0)
-      if (Math.abs(expChange) > 0) {
-        facts.push({
-          text: `Despesas ${expChange > 0 ? 'aumentaram' : 'diminuíram'} ${formatBRL(Math.abs(expChange))} em relação ao mês anterior.`,
-          type: expChange > 0 ? 'negative' : 'positive'
-        })
+    const categoryLabels: Record<string, string> = {}
+    for (const cat of (catsRes.data || []) as Array<{ slug?: string | null; nome?: string | null; is_native?: boolean }>) {
+      const slug = String(cat.slug ?? '').trim()
+      const nome = String(cat.nome ?? '').trim()
+      if (!slug || !nome) continue
+      // Custom org category overrides native global label
+      if (!categoryLabels[slug] || cat.is_native === false) {
+        categoryLabels[slug] = nome
       }
     }
 
-    // Investments (only if they exist)
-    if (investments.length > 0 && portfolioValue > 0) {
-      facts.push({
-        text: `Carteira de investimentos: ${formatBRL(portfolioValue)} (${portfolioReturn >= 0 ? '+' : ''}${portfolioReturn.toFixed(1)}% retorno). ${investments.length} ativo(s).`,
-        type: portfolioReturn >= 0 ? 'positive' : 'negative'
-      })
-    }
-
-    // Goals (only with real progress)
-    const activeGoals = goals.filter(g => Number(g.target_amount) > 0)
-    if (activeGoals.length > 0) {
-      const goalsText = activeGoals.slice(0, 2).map(g => {
-        const pct = Math.round((Number(g.current_amount) / Number(g.target_amount)) * 100)
-        return `"${g.title}" ${pct}% concluída`
-      }).join('; ')
-      facts.push({ text: `Metas ativas: ${goalsText}.`, type: 'neutral' })
-    }
+    // ===== FACTS-FIRST: Pre-calculate deterministic facts (CURRENT MONTH ONLY, no cancelled) =====
+    const { facts, sortedSummaries } = computeMonthlyInsightFacts({
+      contasPagarCurrent,
+      contasReceberCurrent,
+      investments,
+      goals,
+      summaries,
+      categoryLabels,
+    })
 
     // If insufficient data, return neutral message (Phase 2.4: skip AI when <3 facts)
     if (facts.length < 3) {

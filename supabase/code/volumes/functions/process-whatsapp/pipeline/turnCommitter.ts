@@ -24,6 +24,7 @@ import { parseModelNumber } from '../../_shared/whatsapp/modelNumber.ts'
 import { isNeutralTitle } from '../../_shared/whatsapp/neutralTitle.ts'
 import { formatEntryDateStatus } from '../../_shared/whatsapp/registrationReceipt.ts'
 import { editAlreadyAppliedNotice } from '../../_shared/whatsapp/failureNotice.ts'
+import { snapshotBatch } from './turnMemory.ts'
 
 
 
@@ -1147,9 +1148,19 @@ export async function commitTurnPlan(args: {
       if (args.plan.action === 'editar' && persisted.length > 0 && unchangedCount === persisted.length && !workspaceMoveNote) {
         return { ok: false, error: 'edit_already_applied', reply: editAlreadyAppliedNotice(alreadyLines, invoiceLines) }
       }
-      // Antes e depois viram memória do turno: é o que permite "desfaz isso".
-      const beforeState = (persisted[0]?.before ?? null) as Record<string, unknown> | null
-      const afterState = (persisted[0]?.after ?? null) as Record<string, unknown> | null
+      // Antes e depois viram memória do turno: é o que permite "desfaz isso" (1 ou N itens).
+      const beforeState = snapshotBatch(
+        persisted.map((entry, i) => ({
+          row: (entry.before ?? null) as Record<string, unknown> | null,
+          table: orderedTargets[i]?.table ?? null,
+        })),
+      )
+      const afterState = snapshotBatch(
+        persisted.map((entry, i) => ({
+          row: (entry.after ?? null) as Record<string, unknown> | null,
+          table: (entry.target_table ?? orderedTargets[i]?.table ?? null) as 'contas_pagar' | 'contas_receber' | null,
+        })),
+      )
       return {
         ok: true,
         reply: `✅ *${orderedTargets.length === 1 ? 'Lançamento' : `${orderedTargets.length} lançamentos`} ${orderedTargets.length === 1 ? verb : `${verb}s`}*\n\n${lines.join('\n')}${invoiceLines.length ? `\n\n${invoiceLines.join('\n')}` : ''}${workspaceMoveNote ? `\n\n${workspaceMoveNote}` : ''}${cardNotice ?? ''}`,
