@@ -24,8 +24,12 @@ const SUBSCRIBE_BASE = 'app-axia.com.br/assinar'
 
 /** Plano que faz sentido reativar: o pago anterior; senão o de entrada do tipo do espaço. */
 export function targetPlanKey(org: AccessEndedOrg): string {
-  const before = org.plan_key_before_suspension
-  if (before && isPaidPlan(before)) return canonicalPlanKey(before)
+  // Quem só testou (ou ganhou cupom) e nunca pagou recebe o plano de entrada
+  // do seu tipo de espaço — nunca o plano cheio do teste grátis (ex.: Pessoal+).
+  if (org.ever_paid !== false) {
+    const before = org.plan_key_before_suspension
+    if (before && isPaidPlan(before)) return canonicalPlanKey(before)
+  }
   if (org.granted_plan_key && isPaidPlan(org.granted_plan_key)) return canonicalPlanKey(org.granted_plan_key)
   if (org.type === 'company') return 'empresarial'
   if (org.type === 'couple') return 'casal'

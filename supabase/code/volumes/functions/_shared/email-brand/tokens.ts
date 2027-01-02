@@ -7,7 +7,7 @@ import { APP_STORE_URL_EMAIL, PLAY_URL_EMAIL } from '../appStoreLink.ts'
 const SUPABASE_PUBLIC_BASE = (
   Deno.env.get('PUBLIC_SUPABASE_URL') ||
   Deno.env.get('SUPABASE_URL') ||
-  'https://api-teste.app-axia.com.br'
+  'https://api.app-axia.com.br'
 ).replace(/\/+$/, '')
 
 const EMAIL_APP_BASE = (
